@@ -120,9 +120,9 @@ if (null !== $guzzle) {
 
 $dbSpans = array_values(array_filter($spans, static fn (array $span): bool => isClientKind($span['kind']) && isset($span['attributes']['db.system.name'])));
 $check(5 === count($dbSpans), sprintf('max_spans_per_trace keeps 5 of 22 DB spans (got %d)', count($dbSpans)));
-if (null !== $server) {
-    $check(17 === ($server['attributes']['traceway.db.spans_dropped'] ?? null), 'server span reports traceway.db.spans_dropped = 17');
-}
+$controller = findSpan($spans, 'HelloController::__invoke');
+$check(null !== $controller, 'traces.kernel: controller span "HelloController::__invoke" arrived');
+$check(17 === ($controller['attributes']['traceway.db.spans_dropped'] ?? null), 'controller span reports traceway.db.spans_dropped = 17');
 $check([] === array_filter($dbSpans, static fn (array $span): bool => isset($span['attributes']['db.statement'])), 'DB spans carry no deprecated db.statement');
 
 if (null !== $server && null !== $work && null !== $cacheSpan) {

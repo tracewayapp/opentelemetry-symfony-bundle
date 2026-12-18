@@ -422,7 +422,7 @@ final class ConsoleSubscriberTest extends TestCase
         $argv = $_SERVER['argv'];
         unset($_SERVER['argv']);
         $command = new Command('app:import');
-        $input = new ArrayInput(['--dry-run' => true]);
+        $input = new ArrayInput(['--limit' => '10']);
         $output = new NullOutput();
 
         try {
@@ -432,7 +432,7 @@ final class ConsoleSubscriberTest extends TestCase
             $_SERVER['argv'] = $argv;
         }
 
-        self::assertSame(['--dry-run=1'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
+        self::assertSame(['--limit=10'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
     }
 
     public function testErrorAndExitCodeOnAnOrphanSpanWithoutACommand(): void

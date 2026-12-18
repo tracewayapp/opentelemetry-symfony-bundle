@@ -85,6 +85,14 @@ final class TraceableTransports implements TransportInterface, ResetInterface
         return (string) $this->decorated;
     }
 
+    // Symfony 8.2 tags mailer.transports kernel.reset with method "close", which decoration moves onto us.
+    public function close(): void
+    {
+        if (method_exists($this->decorated, 'close')) {
+            $this->decorated->close();
+        }
+    }
+
     public function reset(): void
     {
         $this->resetTracer();

@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The e2e app runs with `traces.kernel` enabled.** The controller span must arrive, and carries `traceway.db.spans_dropped`.
 
+## [4.2.1] - 2026-12-18
+
+### Fixed
+
+- **Kernel shutdown no longer fatals on Symfony 8.2 after sending mail** — Symfony 8.2 tags `mailer.transports` with a shutdown-only `kernel.reset` that calls `close()`, and the tag transfers onto the outermost decorator, so shutdown called the missing `close()` (`Call to undefined method ...TraceableTransports::close()`) whenever the transports had been used, which is every `KernelTestCase` that sends mail. `TraceableTransports` and `MeteredTransports` now implement `close()` and forward it to the transport they wrap when it has one, as `Transports::close()` does. ([#77](https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues/77))
+
 ## [4.2.0] - 2026-11-22
 
 ### Added
@@ -571,7 +577,8 @@ This is a **conformance major**: a full pass aligning every instrumentation with
 - Messenger root spans for task-oriented backends (Traceway, Sentry)
 - 58 unit tests with 131 assertions
 
-[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.1...HEAD
+[4.2.1]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v3.6.0...v4.0.0

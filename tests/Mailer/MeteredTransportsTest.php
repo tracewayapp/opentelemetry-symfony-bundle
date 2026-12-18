@@ -148,6 +148,32 @@ final class MeteredTransportsTest extends TestCase
         self::assertSame('smtp://relay.example.com:25', (string) $transports);
     }
 
+    public function testCloseForwardsToDecoratedTransport(): void
+    {
+        $inner = $this->closableTransport();
+
+        (new MeteredTransports($inner, 'test'))->close();
+
+        self::assertTrue($inner->closed);
+    }
+
+    public function testCloseIsNoOpWhenDecoratedTransportCannotClose(): void
+    {
+        $transports = new MeteredTransports($this->fixedReturn(null), 'test');
+        $transports->close();
+
+        $this->expectNotToPerformAssertions();
+    }
+
+    public function testCloseReachesTransportsThroughBothDecorators(): void
+    {
+        $inner = $this->closableTransport();
+
+        (new TraceableTransports(new MeteredTransports($inner, 'test'), 'test'))->close();
+
+        self::assertTrue($inner->closed);
+    }
+
     /**
      * Integration check that mirrors the runtime DI stack: TraceableTransports
      * (decoration priority 0, outer) wraps MeteredTransports (priority 8, inner).
@@ -219,6 +245,28 @@ final class MeteredTransportsTest extends TestCase
             ->to('alice@example.com')
             ->subject('Hi')
             ->text('Body');
+    }
+
+    private function closableTransport(): TransportInterface
+    {
+        return new class implements TransportInterface {
+            public bool $closed = false;
+
+            public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+            {
+                return null;
+            }
+
+            public function close(): void
+            {
+                $this->closed = true;
+            }
+
+            public function __toString(): string
+            {
+                return 'inner';
+            }
+        };
     }
 
     private function fixedReturn(?SentMessage $sent): TransportInterface

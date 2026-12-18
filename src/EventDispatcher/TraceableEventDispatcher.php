@@ -295,6 +295,17 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
     }
 
     /**
+     * Symfony 8.2 tags event_dispatcher with a shutdown-only kernel.reset calling shutdown(), with
+     * on_invalid: ignore; decoration moves it here, and __call is invisible to method_exists().
+     */
+    public function shutdown(): void
+    {
+        if (method_exists($this->dispatcher, 'shutdown')) {
+            $this->dispatcher->shutdown();
+        }
+    }
+
+    /**
      * In prod, RegisterListenersPass registers lazy `[Closure, 'method']` listeners on the
      * outermost dispatcher, which this service is; they are not callables, hence the array type,
      * as on Symfony's own dispatchers.

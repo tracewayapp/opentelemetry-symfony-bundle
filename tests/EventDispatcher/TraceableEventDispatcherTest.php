@@ -256,6 +256,22 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertSame(1, $inner->resets);
     }
 
+    public function testShutdownIsForwardedToTheDecoratedDispatcher(): void
+    {
+        $inner = new ResettableEventDispatcher();
+
+        (new TraceableEventDispatcher($inner))->shutdown();
+
+        self::assertSame(1, $inner->shutdowns);
+    }
+
+    public function testShutdownIsANoOpWhenTheDecoratedDispatcherHasNone(): void
+    {
+        $this->expectNotToPerformAssertions();
+
+        (new TraceableEventDispatcher(new EventDispatcher()))->shutdown();
+    }
+
     public function testListenerManagementIsDelegated(): void
     {
         $service = new ArticleController();

@@ -2,39 +2,38 @@
 
 ## Prerequisites
 
-- PHP >= 8.1 with `ext-opentelemetry` and `ext-protobuf`
+- PHP >= 8.1. No C extension is required; `ext-protobuf` is recommended (step 1)
 - Symfony >= 6.4
 - PHP-FPM (nginx)
 
-## 1. Install PHP Extensions
+## 1. Install the Protobuf Extension (Recommended)
+
+The bundle is pure PHP and does not use `ext-opentelemetry`. That extension only powers the `opentelemetry-php-contrib` auto-instrumentation packages, which record every span twice when they run next to the bundle (see [docs/doctor.md](docs/doctor.md)).
+
+`ext-protobuf` is optional but strongly recommended with the `http/protobuf` protocol used below: without it the SDK falls back to a slower pure-PHP encoder.
 
 ```bash
-# Install the OpenTelemetry extension
-pecl install opentelemetry
-echo "extension=opentelemetry.so" | sudo tee /etc/php/<VERSION>/mods-available/opentelemetry.ini
-sudo phpenmod opentelemetry
-
-# Install the Protobuf extension (required for http/protobuf protocol)
 pecl install protobuf
 echo "extension=protobuf.so" | sudo tee /etc/php/<VERSION>/mods-available/protobuf.ini
 sudo phpenmod protobuf
 
 # Verify
-php -m | grep opentelemetry
 php -m | grep protobuf
 ```
 
 ## 2. Install the Bundle
 
 ```bash
-composer require traceway/opentelemetry-symfony
+composer require traceway/opentelemetry-symfony open-telemetry/exporter-otlp
 ```
+
+`open-telemetry/exporter-otlp` provides the OTLP exporter configured in step 4. The bundle only suggests it, so it has to be required explicitly.
 
 ## 3. Configure PHP-FPM Environment Variables
 
 Edit your FPM pool config (e.g. `/etc/php/<VERSION>/fpm/pool.d/www.conf`).
 
-Only `OTEL_PHP_AUTOLOAD_ENABLED` belongs here — it must be set in FPM because Symfony's `.env` loads too late for the OTel extension to read it. The remaining OTel variables should live in your application's `.env` (see step 4), so each server / environment can carry its own values without rewriting the FPM pool config.
+Only `OTEL_PHP_AUTOLOAD_ENABLED` belongs here — it must be set in FPM because Symfony's `.env` loads too late for the OpenTelemetry SDK to read it. The remaining OTel variables should live in your application's `.env` (see step 4), so each server / environment can carry its own values without rewriting the FPM pool config.
 
 Add at the bottom:
 
@@ -66,38 +65,48 @@ OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <YOUR_TOKEN>"
 **Important notes:**
 
 - `OTEL_EXPORTER_OTLP_PROTOCOL` MUST be `http/protobuf`. The `http/json` protocol is not supported by Traceway.
-- Do **not** put `OTEL_PHP_AUTOLOAD_ENABLED` here — it is read by the OTel extension before Symfony's `.env` loader runs.
+- Do **not** put `OTEL_PHP_AUTOLOAD_ENABLED` here — the OpenTelemetry SDK reads it when Composer's autoloader loads, before Symfony's `.env` loader runs.
 
 ## 5. Configure the Bundle
 
-Create `config/packages/open_telemetry.yaml`:
+Create `config/packages/open_telemetry.yaml`. Every key is optional; see [docs/configuration.md](docs/configuration.md) for the full reference.
 
 ```yaml
 open_telemetry:
-  traces_enabled: true
-  tracer_name: 'opentelemetry-symfony'
+  traces:
+    enabled: true
+    tracer_name: 'opentelemetry-symfony'
 
-  excluded_paths:
-    - /health
-    - /_profiler
-    - /_wdt
+    excluded_paths:
+      - /health
+      - /_profiler
+      - /_wdt
 
-  record_client_ip: true
-  error_status_threshold: 500
+    record_client_ip: true
+    error_status_threshold: 500
 
-  console_enabled: false
-  console_excluded_commands:
-    - cache:clear
-    - assets:install
+    console:
+      enabled: false
+      excluded_commands:
+        - cache:clear
+        - assets:install
 
-  http_client_enabled: false
-  messenger_enabled: false
-  messenger_root_spans: false
-  doctrine_enabled: false
-  doctrine_record_statements: false
-  cache_enabled: false
-  twig_enabled: false
-  monolog_enabled: true
+    http_client:
+      enabled: false
+    messenger:
+      enabled: false
+      root_spans: false
+    doctrine:
+      enabled: false
+      record_statements: false
+    cache:
+      enabled: false
+    twig:
+      enabled: false
+
+  logs:
+    correlation:
+      enabled: true
 ```
 
 ## 6. Restart Services

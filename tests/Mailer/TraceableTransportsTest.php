@@ -130,6 +130,23 @@ final class TraceableTransportsTest extends TestCase
         self::assertSame('smtp://relay.example.com:25', (string) $transports);
     }
 
+    public function testCloseForwardsToDecoratedTransport(): void
+    {
+        $inner = $this->closableTransport();
+
+        (new TraceableTransports($inner, 'test'))->close();
+
+        self::assertTrue($inner->closed);
+    }
+
+    public function testCloseIsNoOpWhenDecoratedTransportCannotClose(): void
+    {
+        $transports = new TraceableTransports($this->fixedReturn(null), 'test');
+        $transports->close();
+
+        $this->expectNotToPerformAssertions();
+    }
+
     private function buildEmail(): Email
     {
         return (new Email())
@@ -137,6 +154,28 @@ final class TraceableTransportsTest extends TestCase
             ->to('alice@example.com')
             ->subject('Hi')
             ->text('Body');
+    }
+
+    private function closableTransport(): TransportInterface
+    {
+        return new class implements TransportInterface {
+            public bool $closed = false;
+
+            public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+            {
+                return null;
+            }
+
+            public function close(): void
+            {
+                $this->closed = true;
+            }
+
+            public function __toString(): string
+            {
+                return 'inner';
+            }
+        };
     }
 
     private function fixedReturn(?SentMessage $sent): TransportInterface

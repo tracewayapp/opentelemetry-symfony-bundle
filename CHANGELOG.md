@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Kernel shutdown no longer fatals on Symfony 8.2 after sending mail** — Symfony 8.2 tags `mailer.transports` with a shutdown-only `kernel.reset` that calls `close()`, and the tag transfers onto the outermost decorator, so shutdown called the missing `close()` (`Call to undefined method ...TraceableTransports::close()`) whenever the transports had been used, which is every `KernelTestCase` that sends mail. `TraceableTransports` and `MeteredTransports` now implement `close()` and forward it to the transport they wrap when it has one, as `Transports::close()` does. ([#77](https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues/77))
+
 ## [4.2.0] - 2026-11-22
 
 ### Added

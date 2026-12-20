@@ -35,7 +35,10 @@ final class E2EKernel extends BaseKernel
         ]);
 
         $container->extension('open_telemetry', [
-            'traces' => ['doctrine' => ['max_spans_per_trace' => HelloController::MAX_DB_SPANS]],
+            'traces' => [
+                'doctrine' => ['max_spans_per_trace' => HelloController::MAX_DB_SPANS],
+                'kernel' => ['enabled' => true],
+            ],
         ]);
 
         $container->services()

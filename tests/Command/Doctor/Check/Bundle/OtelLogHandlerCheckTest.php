@@ -57,4 +57,11 @@ final class OtelLogHandlerCheckTest extends TestCase
             }
         };
     }
+
+    public function testTheSdksOwnNoopProviderIsNotAWorkingExport(): void
+    {
+        $result = (new OtelLogHandlerCheck())->run(CheckTestHelper::context(params: ['open_telemetry.logs.export.enabled' => true], logger: new \OpenTelemetry\SDK\Logs\NoopLoggerProvider()));
+
+        self::assertSame(Status::Warning, $result->status);
+    }
 }

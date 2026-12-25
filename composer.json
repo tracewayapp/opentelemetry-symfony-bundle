@@ -30,23 +30,25 @@
         "symfony/yaml": "^6.4 || ^7.0 || ^8.0"
     },
     "suggest": {
-        "open-telemetry/contrib-aws": "Required for native AWS X-Ray support (open_telemetry.propagator: xray and open_telemetry.id_generator: xray)",
+        "open-telemetry/contrib-aws": "Required for native AWS X-Ray support (open_telemetry.traces.propagator: xray and open_telemetry.traces.id_generator: xray)",
         "open-telemetry/exporter-otlp": "Required to export traces via OTLP (the most common protocol for OpenTelemetry backends)",
         "php-http/guzzle7-adapter": "HTTP transport for the OTLP exporter (or use any PSR-18 client)",
         "ext-protobuf": "Significantly faster protobuf serialization for OTLP export (use with OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf)",
         "ext-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc)",
         "open-telemetry/transport-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc); also requires ext-grpc",
         "doctrine/dbal": "Required for automatic Doctrine DBAL query tracing (^3.6 || ^4.0)",
+        "symfony/ai-bundle": "Agents, model calls and tools are traced automatically (traces.ai)",
         "symfony/cache": "Required for automatic cache pool tracing (get/delete/invalidateTags)",
         "symfony/http-client": "Required for automatic HttpClient outgoing request tracing",
         "psr/http-client": "PSR-18 clients are decorated with CLIENT spans automatically (traces.http_client.psr18)",
         "guzzlehttp/guzzle": "Guzzle clients get the tracing handler-stack middleware automatically (traces.http_client.guzzle)",
         "symfony/mailer": "Required for automatic Mailer instrumentation (PRODUCER spans around MailerInterface::send and CLIENT spans around the transport)",
         "symfony/messenger": "Required for automatic Messenger job/task tracing",
+        "symfony/security-bundle": "Required to record user.id on request spans (traces.record_user_id)",
         "symfony/scheduler": "Required for automatic Scheduler tracing (CONSUMER spans around RecurringMessage execution, with trigger metadata)",
         "twig/twig": "Required for automatic Twig template rendering tracing",
         "monolog/monolog": "Required for log-trace correlation and OTel log export (trace_id/span_id injection + OTLP log shipping)",
-        "symfony/monolog-bundle": "Required when log_export_enabled is true — wires OtelLogHandler into Monolog's handler stack"
+        "symfony/monolog-bundle": "Required when logs.export.enabled is true — wires OtelLogHandler into Monolog's handler stack"
     },
     "require-dev": {
         "doctrine/dbal": "^4.0",
@@ -56,6 +58,8 @@
         "php-cs-fixer/shim": "^3.0",
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^10.0 || ^11.0 || ^12.0 || ^13.0",
+        "symfony/ai-agent": "^1.0@beta",
+        "symfony/ai-platform": "^1.0@beta",
         "symfony/cache": "^6.4 || ^7.0 || ^8.0",
         "symfony/framework-bundle": "^6.4 || ^7.0 || ^8.0",
         "symfony/http-client": "^6.4 || ^7.0 || ^8.0",
@@ -63,12 +67,13 @@
         "symfony/messenger": "^6.4 || ^7.0 || ^8.0",
         "symfony/monolog-bundle": "^3.10 || ^4.0",
         "symfony/phpunit-bridge": "^7.2 || ^8.0",
+        "symfony/process": "^6.4 || ^7.0 || ^8.0",
         "symfony/scheduler": "^6.4 || ^7.0 || ^8.0",
+        "symfony/security-core": "^6.4 || ^7.0 || ^8.0",
         "twig/twig": "^3.0 || ^4.0"
     },
     "conflict": {
-        "open-telemetry/api": "<1.0",
-        "open-telemetry/sdk": "<1.0"
+        "monolog/monolog": "<3.0"
     },
     "autoload": {
         "psr-4": {

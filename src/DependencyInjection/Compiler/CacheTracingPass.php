@@ -17,7 +17,7 @@ use Traceway\OpenTelemetryBundle\Cache\TraceableNamespacedTagAwareCachePool;
 use Traceway\OpenTelemetryBundle\Cache\TraceableTagAwareCachePool;
 
 /**
- * Decorates all services tagged with 'cache.pool' with our tracing wrapper.
+ * Decorates all services tagged with 'cache.pool' or 'cache.taggable' with our tracing wrapper.
  *
  * Tag-aware pools get {@see TraceableTagAwareCachePool} (or
  * {@see TraceableNamespacedTagAwareCachePool} when also namespaced),
@@ -45,16 +45,28 @@ final class CacheTracingPass implements CompilerPassInterface
             ? $container->getParameter('open_telemetry.cache_excluded_pools')
             : [];
 
-        foreach ($container->findTaggedServiceIds('cache.pool') as $id => $tags) {
-            $definition = $container->getDefinition($id);
+        $onlyWithParent = $container->hasParameter('open_telemetry.cache_only_with_parent') && true === $container->getParameter('open_telemetry.cache_only_with_parent');
+        $minDurationMs = $container->hasParameter('open_telemetry.cache_min_duration_ms') ? $container->getParameter('open_telemetry.cache_min_duration_ms') : 0;
 
-            if ($definition->isAbstract() || \in_array($id, $excludedPools, true)) {
+        // A tag-aware Redis pool carries both tags.
+        $pools = $container->findTaggedServiceIds('cache.pool') + $container->findTaggedServiceIds('cache.taggable');
+
+        foreach ($pools as $id => $tags) {
+            $definition = $container->getDefinition($id);
+            $firstTag = $tags[0] ?? null;
+            $taggedPool = \is_array($firstTag) ? $firstTag['pool'] ?? null : null;
+
+            // With early_expiration_message_bus, Symfony looks the pool up by its id and needs to find the very same object.
+            if ($definition->hasMethodCall('setCallbackWrapper')) {
+                continue;
+            }
+
+            if ($definition->isAbstract() || \in_array($id, $excludedPools, true) || \in_array($taggedPool, $excludedPools, true)) {
                 continue;
             }
 
             // CachePoolPass (priority 32) strips `name` before us; fallback kept for custom orderings/manual tags.
-            $firstTag = $tags[0] ?? null;
-            $poolName = \is_array($firstTag) && \is_string($firstTag['name'] ?? null) ? $firstTag['name'] : $id;
+            $poolName = \is_array($firstTag) && \is_string($firstTag['name'] ?? null) ? $firstTag['name'] : (\is_string($taggedPool) ? $taggedPool : $id);
             $class = $definition->getClass();
             while ($definition instanceof ChildDefinition) {
                 $definition = $container->findDefinition($definition->getParent());
@@ -82,8 +94,11 @@ final class CacheTracingPass implements CompilerPassInterface
             $decorator->setArgument('$pool', new Reference($innerId));
             $decorator->setArgument('$tracerName', $tracerName);
             $decorator->setArgument('$poolName', $poolName);
+            $decorator->setArgument('$onlyWithParent', $onlyWithParent);
+            $decorator->setArgument('$minDurationMs', $minDurationMs);
             $decorator->setDecoratedService($id, $innerId, -32);
-            $decorator->addTag('kernel.reset', ['method' => 'reset']);
+            // Symfony 8.2 closes connections when it resets a pool at shutdown, which this attribute asks it to announce.
+            $decorator->addTag('kernel.reset', ['method' => 'reset', 'on_shutdown' => 'flag']);
 
             $container->setDefinition($decoratorId, $decorator);
         }

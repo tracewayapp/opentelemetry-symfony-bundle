@@ -23,6 +23,11 @@ final class UrlParts
         return trim($host, '[]');
     }
 
+    public static function absolute(string $url, mixed $baseUri): string
+    {
+        return \is_string($baseUri) && '' !== $baseUri && null === (parse_url($url, \PHP_URL_HOST) ?: null) ? self::join($baseUri, $url) : $url;
+    }
+
     /** Best-effort base_uri resolution for span attributes when the request URL is relative. */
     public static function join(string $base, string $ref): string
     {

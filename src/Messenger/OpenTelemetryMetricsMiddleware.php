@@ -7,9 +7,12 @@ namespace Traceway\OpenTelemetryBundle\Messenger;
 use OpenTelemetry\API\Metrics\CounterInterface;
 use OpenTelemetry\API\Metrics\HistogramInterface;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Exception\HandlerFailedException;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\StackInterface;
 use Symfony\Component\Messenger\Stamp\ConsumedByWorkerStamp;
+use Symfony\Component\Messenger\Stamp\FlushBatchHandlersStamp;
+use Symfony\Component\Messenger\Stamp\NoAutoAckStamp;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Messenger\Stamp\SentStamp;
 use Symfony\Contracts\Service\ResetInterface;
@@ -96,25 +99,40 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         // ConsumedByWorkerStamp-only envelopes have no transport name, so excluded_queues cannot match them.
         $destination = null !== $receivedStamp ? $receivedStamp->getTransportName() : null;
 
-        if (null !== $destination && $this->isExcluded($destination)) {
+        // Flushing a batch is no delivery of its own: its messages are counted when their handler settles them.
+        if ((null !== $destination && $this->isExcluded($destination)) || null !== $envelope->last(FlushBatchHandlersStamp::class)) {
             return $stack->next()->handle($envelope, $stack);
         }
 
         $start = hrtime(true);
-        $exception = null;
+        $recorded = false;
+        $record = function (?\Throwable $e) use ($destination, $start, &$recorded): void {
+            if ($recorded) {
+                return;
+            }
+            $recorded = true;
 
-        try {
-            return $stack->next()->handle($envelope, $stack);
-        } catch (\Throwable $e) {
-            $exception = $e;
-
-            throw $e;
-        } finally {
             try {
-                $this->record($destination, $start, $exception);
+                $this->record($destination, $start, $e);
             } catch (\Throwable) {
             }
+        };
+
+        $envelope = ObservedAckStamp::replaceIn($envelope, $record);
+
+        try {
+            $envelope = $stack->next()->handle($envelope, $stack);
+        } catch (\Throwable $e) {
+            $record($e);
+
+            throw $e;
         }
+
+        if (null === $envelope->last(NoAutoAckStamp::class)) {
+            $record(null);
+        }
+
+        return $envelope;
     }
 
     private function handleDispatch(Envelope $envelope, StackInterface $stack): Envelope
@@ -169,7 +187,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         // no routing, or failed pre-send) — the spec forbids counting these in
         // sent.messages; failures still record duration so errors stay observable.
         if ([] === $sentStamps) {
-            if (null !== $exception) {
+            if (null !== $exception && !$exception instanceof HandlerFailedException) { // that one is no failed send
                 $this->getDispatchDurationHistogram()->record($durationSeconds, $base);
             }
 
@@ -201,6 +219,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
     {
         return [
             'messaging.system' => 'symfony_messenger',
+            'messaging.system.name' => 'symfony_messenger',
             'messaging.operation.name' => $operation,
             'messaging.operation.type' => $operation,
         ];

@@ -7,10 +7,9 @@ namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\SDK\Logs\LoggerProviderInterface as SdkLoggerProviderInterface;
 use Symfony\Component\Console\ConsoleEvents;
-use Symfony\Component\Console\Event\ConsoleTerminateEvent;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
-use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
+use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 
 /**
  * Flushes the OTel LoggerProvider on request and command termination.
@@ -21,6 +20,8 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 final class OtelLoggerFlushSubscriber implements EventSubscriberInterface
 {
+    use FlushesIdleWorkerTrait;
+
     /**
      * @return array<string, array{0: string, 1: int}|list<array{0: string, 1: int}>>
      */
@@ -34,10 +35,15 @@ final class OtelLoggerFlushSubscriber implements EventSubscriberInterface
             $events[ConsoleEvents::TERMINATE] = ['flush', -1024];
         }
 
+        if (class_exists(WorkerRunningEvent::class)) {
+            // Ahead of Symfony's PostgreSQL listener, which waits up to a minute for the next message.
+            $events[WorkerRunningEvent::class] = ['onWorkerRunning', 64];
+        }
+
         return $events;
     }
 
-    public function flush(TerminateEvent|ConsoleTerminateEvent $event): void
+    public function flush(): void
     {
         try {
             $provider = Globals::loggerProvider();

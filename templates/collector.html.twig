@@ -1,0 +1,37 @@
+{% extends '@WebProfiler/Profiler/layout.html.twig' %}
+
+{% block toolbar %}
+    {% if collector.traceId %}
+        {% set icon %}
+            <span class="sf-toolbar-value">{{ collector.traceId|slice(0, 8) }}</span>
+            <span class="sf-toolbar-label">trace</span>
+        {% endset %}
+        {% set text %}
+            <div class="sf-toolbar-info-piece"><b>Trace</b> <span>{{ collector.traceId }}</span></div>
+            <div class="sf-toolbar-info-piece"><b>Sampled</b> <span class="sf-toolbar-status{{ collector.sampled ? ' sf-toolbar-status-green' }}">{{ collector.sampled ? 'yes' : 'no' }}</span></div>
+            {% if collector.url %}<div class="sf-toolbar-info-piece"><a href="{{ collector.url }}" target="_blank" rel="noopener">Open the trace</a></div>{% endif %}
+        {% endset %}
+        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', {link: true}) }}
+    {% endif %}
+{% endblock %}
+
+{% block menu %}
+    <span class="label{{ collector.traceId ? '' : ' disabled' }}"><strong>OpenTelemetry</strong></span>
+{% endblock %}
+
+{% block panel %}
+    <h2>OpenTelemetry</h2>
+    {% if collector.traceId %}
+        <div class="metrics">
+            <div class="metric"><span class="value" style="font-size: 16px">{{ collector.traceId }}</span> <span class="label">Trace ID</span></div>
+            <div class="metric"><span class="value">{{ collector.sampled ? 'yes' : 'no' }}</span> <span class="label">Sampled</span></div>
+        </div>
+        {% if collector.url %}
+            <p><a class="btn btn-sm" href="{{ collector.url }}" target="_blank" rel="noopener">Open the trace</a></p>
+        {% else %}
+            <p class="help">{{ collector.sampled ? 'Set open_telemetry.traces.trace_url to link to the trace in your backend.' : 'The sampler left this request out, so your backend has no trace of it.' }}</p>
+        {% endif %}
+    {% else %}
+        <div class="empty"><p>This request was not traced: its path is excluded, or no SDK is running ({{ collector.provider }}). <code>bin/console traceway:doctor</code> tells which.</p></div>
+    {% endif %}
+{% endblock %}

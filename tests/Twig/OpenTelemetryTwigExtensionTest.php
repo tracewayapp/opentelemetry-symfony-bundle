@@ -4,8 +4,18 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Twig;
 
+use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\Context\Context;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Controller\ControllerResolver;
+use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\HttpKernel;
+use Symfony\Component\HttpKernel\KernelEvents;
+use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 use Traceway\OpenTelemetryBundle\Twig\OpenTelemetryTwigExtension;
 use Twig\Profiler\Profile;
@@ -260,5 +270,31 @@ final class OpenTelemetryTwigExtensionTest extends TestCase
         $spans = $this->exporter->getSpans();
         self::assertCount(1, $spans);
         self::assertSame(\OpenTelemetry\API\Trace\StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
+    }
+
+    public function testThrowingTopLevelTemplateIsClosedBeforeTheErrorPageIsRendered(): void
+    {
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber(new OpenTelemetrySubscriber());
+        $dispatcher->addListener(KernelEvents::EXCEPTION, static function (ExceptionEvent $event): void {
+            Globals::tracerProvider()->getTracer('app')->spanBuilder('error page')->startSpan()->end();
+            $event->setResponse(new Response('', 500));
+        }, -128);
+        $kernel = new HttpKernel($dispatcher, new ControllerResolver());
+        $request = Request::create('/');
+        $request->attributes->set('_controller', function (): never {
+            $this->extension->enter(new Profile('page.html.twig', Profile::TEMPLATE, 'page.html.twig'));
+
+            throw new \RuntimeException('boom');
+        });
+
+        $kernel->terminate($request, $kernel->handle($request));
+
+        [$template, $errorPage, $server] = $this->exporter->getSpans();
+        self::assertSame('twig.render page.html.twig', $template->getName());
+        self::assertSame(\OpenTelemetry\API\Trace\StatusCode::STATUS_ERROR, $template->getStatus()->getCode());
+        self::assertSame($server->getSpanId(), $template->getParentSpanId());
+        self::assertSame($server->getSpanId(), $errorPage->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
     }
 }

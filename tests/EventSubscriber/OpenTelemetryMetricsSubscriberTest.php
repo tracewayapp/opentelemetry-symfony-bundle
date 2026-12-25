@@ -9,6 +9,7 @@ use OpenTelemetry\API\Metrics\UpDownCounterInterface;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
@@ -106,6 +107,41 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         self::assertSame(0, array_sum(array_map(static fn ($p): int|float => $p->value, $active)));
     }
 
+    public function testDurationCoversSendingTheResponse(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/export');
+        $request->server->set('REQUEST_TIME_FLOAT', microtime(true) - 2.0);
+
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new StreamedResponse(static fn () => null)));
+        $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+
+        self::assertSame(1, [...$this->collectMetrics()['http.server.active_requests']->data->dataPoints][0]->value, 'still streaming');
+
+        usleep(20_000);
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
+
+        $point = [...$this->collectMetrics()['http.server.request.duration']->data->dataPoints][0];
+        self::assertGreaterThanOrEqual(2.02, $point->sum, 'from REQUEST_TIME_FLOAT, like the request span, to the end of the stream');
+    }
+
+    public function testResponseWithoutTerminateIsMeasuredOnReset(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/esi-fragment');
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
+        unset($request);
+        usleep(50_000);
+
+        $this->subscriber->reset();
+
+        $point = [...$this->collectMetrics()['http.server.request.duration']->data->dataPoints][0];
+        self::assertSame(1, $point->count);
+        self::assertLessThan(0.05, $point->sum, 'up to its response, not up to the reset');
+    }
+
     public function testMainRequestEmitsDurationAndActiveCount(): void
     {
         $request = Request::create('/api/items', 'GET');
@@ -114,6 +150,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
 
@@ -147,6 +184,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRoute(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $points = [...$metrics['http.server.request.duration']->data->dataPoints];
@@ -163,6 +201,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $exception));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 500)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $points = [...$metrics['http.server.request.duration']->data->dataPoints];
@@ -179,6 +218,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $exception));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 400)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $attr = [...$metrics['http.server.request.duration']->data->dataPoints][0]->attributes->toArray();
@@ -194,6 +234,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('ok')));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $duration = [...$metrics['http.server.request.duration']->data->dataPoints][0]->attributes->toArray();
@@ -231,6 +272,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $exception));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 503)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $points = [...$metrics['http.server.request.duration']->data->dataPoints];
@@ -250,6 +292,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $exception));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 500)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $points = [...$metrics['http.server.request.duration']->data->dataPoints];
@@ -264,6 +307,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         $points = [...$metrics['http.server.request.duration']->data->dataPoints];
@@ -282,6 +326,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         self::assertSame([], $this->collectMetrics());
     }
@@ -311,6 +356,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new \RuntimeException('boom')));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         self::assertSame([], $this->collectMetrics());
     }
@@ -326,6 +372,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
 
@@ -346,6 +393,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         self::assertArrayNotHasKey('http.server.request.body.size', $metrics);
@@ -362,6 +410,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request1, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request1, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request1, new Response()));
 
         // Snapshot while request2 is still in flight
         $mid = $this->collectMetrics();
@@ -376,6 +425,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
 
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request2, new Response()));
     }
 
     public function testResetClearsCachedMeter(): void
@@ -386,6 +436,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $this->subscriber->reset();
 
@@ -393,6 +444,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST, new Response()));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request2, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request2, new Response()));
 
         $metrics = $this->collectMetrics();
         self::assertArrayHasKey('http.server.request.duration', $metrics);
@@ -410,6 +462,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         $metrics = $this->collectMetrics();
         self::assertArrayHasKey('http.server.request.duration', $metrics);
@@ -425,6 +478,7 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
         $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response('', 200)));
         $this->subscriber->onFinishRequest(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
 
         self::assertTrue(true);
     }
@@ -447,5 +501,37 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         $reflection = new \ReflectionClass($this->subscriber);
         $property = $reflection->getProperty('duration');
         $property->setValue($this->subscriber, $broken);
+    }
+
+    public function testAnExceptionInATerminateListenerComesTooLateForTheMeasurement(): void
+    {
+        $subscriber = new OpenTelemetryMetricsSubscriber('test-meter');
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
+        $subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response()));
+
+        $subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new \RuntimeException('SMTP down')));
+        $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response(status: 500)));
+        $subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response(status: 500)));
+
+        $points = [...$this->collectMetrics()['http.server.request.duration']->data->dataPoints];
+        self::assertCount(1, $points);
+        self::assertSame(200, $points[0]->attributes->get('http.response.status_code'));
+    }
+
+    public function testARequestFreedWithoutTerminateIsMeasuredRightAway(): void
+    {
+        $subscriber = new OpenTelemetryMetricsSubscriber('test-meter');
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
+        unset($request);
+
+        $metrics = $this->collectMetrics();
+        self::assertSame(1, [...$metrics['http.server.request.duration']->data->dataPoints][0]->count);
+        self::assertSame(0, [...$metrics['http.server.active_requests']->data->dataPoints][0]->value);
     }
 }

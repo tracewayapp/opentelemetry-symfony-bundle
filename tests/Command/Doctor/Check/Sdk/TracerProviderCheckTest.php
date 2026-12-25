@@ -67,4 +67,13 @@ final class TracerProviderCheckTest extends TestCase
             }
         };
     }
+
+    public function testTheHintFollowsTheCause(): void
+    {
+        $run = static fn (array $env): \Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult => (new TracerProviderCheck())->run(CheckTestHelper::context(env: $env, tracer: new NoopTracerProvider()));
+
+        self::assertStringContainsString('OTEL_SDK_DISABLED', $run(['OTEL_SDK_DISABLED' => 'true'])->message);
+        self::assertStringContainsString('PHP error log', (string) $run(['OTEL_PHP_AUTOLOAD_ENABLED' => 'true'])->remediation);
+        self::assertStringContainsString('Set OTEL_PHP_AUTOLOAD_ENABLED=true', (string) $run([])->remediation);
+    }
 }

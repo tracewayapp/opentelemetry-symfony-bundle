@@ -18,8 +18,7 @@ final class OpenTelemetryBundleTest extends TestCase
 {
     public function testInstrumentationScopeSchemaUrlIsThePinnedSemconvRelease(): void
     {
-        self::assertSame('https://opentelemetry.io/schemas/1.38.0', OpenTelemetryBundle::SCHEMA_URL);
-        self::assertSame(\OpenTelemetry\SemConv\Version::VERSION_1_38_0->url(), OpenTelemetryBundle::SCHEMA_URL);
+        self::assertSame('https://opentelemetry.io/schemas/1.46.0', OpenTelemetryBundle::SCHEMA_URL);
     }
 
     public function testGetPathReturnsPackageRoot(): void
@@ -184,6 +183,45 @@ final class OpenTelemetryBundleTest extends TestCase
 
         $reflection = new \ReflectionClass(Globals::class);
         self::assertSame([], $reflection->getStaticPropertyValue('initializers'));
+    }
+
+    public function testSdkIsLoadedWhenDotenvEnabledItAfterComposerRan(): void
+    {
+        $_SERVER[Variables::OTEL_PHP_AUTOLOAD_ENABLED] = 'true';
+        $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV,'.Variables::OTEL_PHP_AUTOLOAD_ENABLED;
+        $loaded = new \ReflectionProperty(OpenTelemetryBundle::class, 'sdkAutoloaded');
+        $loaded->setValue(null, false);
+
+        try {
+            foreach ([1, 2] as $boot) {
+                $bundle = new OpenTelemetryBundle();
+                $bundle->setContainer(new ContainerBuilder());
+                $bundle->boot();
+            }
+
+            self::assertCount(1, (new \ReflectionClass(Globals::class))->getStaticPropertyValue('initializers'), 'once, however often the kernel boots');
+        } finally {
+            unset($_SERVER['SYMFONY_DOTENV_VARS']);
+            $loaded->setValue(null, false);
+        }
+    }
+
+    public function testResourceAttributesAcceptAnyScalar(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.sdk.config', [
+            'enabled' => true,
+            'autoload_enabled' => false,
+            'use_putenv' => false,
+            'resource_attributes' => ['service.version' => 1.2, 'canary' => true, 'build' => 42, 'unset' => null],
+            'exporter_otlp_headers' => [],
+        ]);
+
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer($container);
+        $bundle->boot();
+
+        self::assertSame('service.version=1.2,canary=true,build=42', $_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES]);
     }
 
     public function testDebugScopesDisabledWhenAssertionsAreOnOutsideDebug(): void

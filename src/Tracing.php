@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle;
 
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Lightweight helper for creating OpenTelemetry spans with minimal boilerplate.
@@ -47,19 +48,17 @@ final class Tracing implements TracingInterface, ResetInterface
             ->setAttributes($attributes)
             ->startSpan();
 
-        $scope = $span->activate();
+        $open = OpenSpan::activate($this, $span);
 
         try {
             // Status stays UNSET on success, per the OTel spec for instrumentation.
             return $callback();
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            SpanFailure::record($span, $e);
 
             throw $e;
         } finally {
-            $span->end();
-            $scope->detach();
+            $open->end();
         }
     }
 

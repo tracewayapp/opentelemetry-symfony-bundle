@@ -62,6 +62,7 @@ final class Psr18ClientTracingPass implements CompilerPassInterface
             $decorator->setArgument('$client', new Reference($innerId));
             $decorator->setArgument('$tracerName', $tracerName);
             $decorator->setArgument('$excludedHosts', $excludedHosts);
+            self::applyClientOptions($container, $decorator);
             $decorator->setArgument('$meter', $meter);
             $decorator->setDecoratedService($id, $innerId, -16);
             $decorator->addTag('kernel.reset', ['method' => 'reset']);

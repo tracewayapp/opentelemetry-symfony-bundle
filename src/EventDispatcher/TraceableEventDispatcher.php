@@ -9,7 +9,6 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\Context\ScopeInterface;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SemConv\Attributes\CodeAttributes;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
@@ -18,14 +17,20 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\ControllerArgumentsEvent;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\KernelEvent;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\CallableName;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\FragmentFailure;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Splits the request span into the steps of the HTTP kernel:
@@ -76,23 +81,18 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         KernelEvents::FINISH_REQUEST,
     ];
 
-    /** @var \WeakMap<Request, ScopeInterface> */
-    private \WeakMap $controllerScopes;
+    /** @var \WeakMap<Request, OpenSpan> */
+    private \WeakMap $controllers;
 
-    /**
-     * Held strongly, in attach order: a worker can free an aborted request before it resets
-     * services, and the WeakMap entry holding its scope goes with it.
-     *
-     * @var array<int, array{ScopeInterface, SpanInterface}>
-     */
-    private array $openScopes = [];
+    /** @var array<int, array{Request, list<array{SpanInterface, \Throwable, int}>}> Failed steps, held until the request's final status is known. */
+    private array $failures = [];
 
     public function __construct(
         private readonly EventDispatcherInterface $dispatcher,
         private readonly string $tracerName = 'opentelemetry-symfony',
         private readonly int $errorStatusThreshold = 500,
     ) {
-        $this->controllerScopes = new \WeakMap();
+        $this->controllers = new \WeakMap();
     }
 
     /**
@@ -114,6 +114,12 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
             $this->endController($event);
         }
 
+        if ($event instanceof ResponseEvent || $event instanceof TerminateEvent) {
+            $this->settleFailures($event->getRequest(), $event->getResponse()->getStatusCode());
+        } elseif ($event instanceof FinishRequestEvent) {
+            $this->settleFailures($event->getRequest(), null);
+        }
+
         if (!\in_array($eventName, self::TRACED_EVENTS, true) || !$this->isEnabled()) {
             return $this->dispatcher->dispatch($event, $eventName);
         }
@@ -123,7 +129,8 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         }
 
         $parent = Context::getCurrent();
-        if (!Span::fromContext($parent)->getContext()->isValid()) {
+        $parentSpan = Span::fromContext($parent);
+        if (!$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
             return $this->dispatcher->dispatch($event, $eventName);
         }
 
@@ -131,18 +138,23 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
             ->setParent($parent)
             ->setAttribute(self::EVENT_ATTRIBUTE, $eventName)
             ->startSpan();
-        $scope = $span->storeInContext($parent)->activate();
+        $step = OpenSpan::activate($this, $span);
 
         try {
             $this->callListeners($event, $eventName);
         } catch (\Throwable $e) {
-            $this->recordFailure($span, $e);
+            $this->holdFailure($event->getRequest(), $step->release(), $e);
+
+            // Nothing handles an exception thrown while handling one, so no response follows and no other span records it.
+            if ($event instanceof ExceptionEvent) {
+                SpanFailure::recordException($span, $e);
+                $this->settleFailures($event->getRequest(), null);
+            }
 
             throw $e;
-        } finally {
-            $scope->detach();
-            $span->end();
         }
+
+        $step->end();
 
         if ($event instanceof ControllerArgumentsEvent) {
             $this->startController($event);
@@ -185,12 +197,12 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
     {
         $parent = Context::getCurrent();
         $parentSpan = Span::fromContext($parent);
-        if (!$parentSpan->getContext()->isValid()) {
+        if (!$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
             return;
         }
 
-        // A sub-request's span is started during the event, slightly after it began.
-        if (!$event->isMainRequest() && $parentSpan instanceof ReadableSpanInterface) {
+        // A sub-request's span is started during the event, and a main one from PHP's own clock.
+        if ($parentSpan instanceof ReadableSpanInterface) {
             $start = max($start, $parentSpan->toSpanData()->getStartEpochNanos());
         }
 
@@ -201,7 +213,9 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
             ->startSpan();
 
         if (null !== $exception) {
-            $this->recordFailure($span, $exception);
+            $this->holdFailure($event->getRequest(), $span, $exception);
+
+            return;
         }
 
         $span->end();
@@ -226,67 +240,76 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
             ->setParent($parent)
             ->setAttribute(CodeAttributes::CODE_FUNCTION_NAME, $callableName)
             ->startSpan();
-        $scope = $span->storeInContext($parent)->activate();
 
-        $this->controllerScopes[$event->getRequest()] = $scope;
-        $this->openScopes[spl_object_id($scope)] = [$scope, $span];
+        $this->controllers[$event->getRequest()] = OpenSpan::activate($this, $span);
     }
 
     private function endController(KernelEvent $event): void
     {
-        $scope = $this->controllerScopes[$event->getRequest()] ?? null;
-        if (null === $scope) {
+        $request = $event->getRequest();
+        $controller = $this->controllers[$request] ?? null;
+        if (null === $controller || ($event instanceof ExceptionEvent && FragmentFailure::isReportedBy($event))) {
             return;
         }
-        unset($this->controllerScopes[$event->getRequest()]);
+        unset($this->controllers[$request]);
 
-        // A sub-request aborted inside the controller may have left its own span open above it: scopes nest.
-        $id = spl_object_id($scope);
-        foreach (array_reverse($this->openScopes, true) as $openId => [$openScope, $span]) {
-            unset($this->openScopes[$openId]);
-            $openScope->detach();
+        if ($event instanceof ExceptionEvent) {
+            $this->holdFailure($request, $controller->release(), $event->getThrowable());
 
-            if ($openId === $id && $event instanceof ExceptionEvent) {
-                $this->recordFailure($span, $event->getThrowable());
-            }
-
-            $span->end();
-
-            if ($openId === $id) {
-                return;
-            }
+            return;
         }
+
+        // Still open here only when an exception left the kernel, which then reaches the caller and not this event.
+        if ($event instanceof FinishRequestEvent) {
+            $controller->span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorAttributes::ERROR_TYPE_VALUE_OTHER);
+            $controller->span->setStatus(StatusCode::STATUS_ERROR, 'The controller did not return a response');
+        }
+
+        $controller->end();
+    }
+
+    /** A span status cannot be taken back, and a listener may still turn the exception into a 403 or a 409. */
+    private function holdFailure(Request $request, SpanInterface $span, \Throwable $exception): void
+    {
+        $id = spl_object_id($request);
+        $this->failures[$id] ??= [$request, []];
+        $this->failures[$id][1][] = [$span, $exception, Clock::getDefault()->now()];
     }
 
     /**
-     * Marks a kernel step span (event, controller) as failed when an exception escapes it.
+     * Ends the steps an exception escaped from, failed only when the request is: a 404 or 403 is an expected outcome.
      *
-     * An HTTP exception below the error threshold (a 404 from the router, a 403 from the
-     * firewall) is the expected outcome of the request, not a failure of the step: like the
-     * server span, the step span stays unset so error counts are not inflated by client errors.
+     * @param int|null $statusCode null when the request ended without a response
      */
-    private function recordFailure(SpanInterface $span, \Throwable $exception): void
+    private function settleFailures(Request $request, ?int $statusCode): void
     {
-        if ($exception instanceof HttpExceptionInterface && $exception->getStatusCode() < $this->errorStatusThreshold) {
-            return;
-        }
+        $id = spl_object_id($request);
+        [, $failures] = $this->failures[$id] ?? [$request, []];
+        unset($this->failures[$id]);
 
-        $span->recordException($exception);
-        $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($exception));
-        $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+        foreach ($failures as [$span, $exception, $endedAt]) {
+            $status = $statusCode ?? ($exception instanceof HttpExceptionInterface ? $exception->getStatusCode() : $this->errorStatusThreshold);
+            if ($status >= $this->errorStatusThreshold) {
+                SpanFailure::mark($span, $exception);
+            }
+            $span->end($endedAt);
+        }
+    }
+
+    public function __destruct()
+    {
+        OpenSpan::drain($this);
     }
 
     public function reset(): void
     {
         $this->resetTracer();
 
-        // Drain controllers of aborted requests so their scopes can't parent the next request. Newest first, as scopes nest.
-        foreach (array_reverse($this->openScopes) as [$scope, $span]) {
-            $scope->detach();
-            $span->end();
+        foreach ($this->failures as [$request]) {
+            $this->settleFailures($request, null);
         }
-        $this->openScopes = [];
-        $this->controllerScopes = new \WeakMap();
+        OpenSpan::drain($this);
+        $this->controllers = new \WeakMap();
 
         // Decoration moves the inner service's kernel.reset tag to this service, which then answers for both.
         if ($this->dispatcher instanceof ResetInterface) {

@@ -13,6 +13,7 @@ use Symfony\Component\Cache\DependencyInjection\CacheCollectorPass;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Contracts\Cache\NamespacedPoolInterface;
 use Traceway\OpenTelemetryBundle\Cache\TraceableCachePool;
 use Traceway\OpenTelemetryBundle\Cache\TraceableNamespacedCachePool;
@@ -195,5 +196,32 @@ final class CacheTracingPassTest extends TestCase
 
         $decorator = $container->getDefinition('app.my_custom_cache.otel');
         self::assertSame('app.my_custom_cache', $decorator->getArgument('$poolName'));
+    }
+
+    public function testTheTagAwarePoolsFrameworkBundleRegistersAreTraced(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.cache_enabled', true);
+        $container->setParameter('open_telemetry.tracer_name', 'test-tracer');
+        $container->setParameter('open_telemetry.cache_excluded_pools', ['noisy']);
+        $container->register('cache.app.taggable', TagAwareAdapter::class)->addTag('cache.taggable', ['pool' => 'cache.app']);
+        $container->register('.noisy.taggable', TagAwareAdapter::class)->addTag('cache.taggable', ['pool' => 'noisy']);
+
+        (new CacheTracingPass())->process($container);
+
+        self::assertSame('cache.app', $container->getDefinition('cache.app.taggable.otel')->getArgument('$poolName'));
+        self::assertFalse($container->hasDefinition('.noisy.taggable.otel'));
+    }
+
+    public function testPoolsWithEarlyExpirationAreLeftAlone(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.cache_enabled', true);
+        $container->setParameter('open_telemetry.tracer_name', 'test-tracer');
+        $container->register('app.early', FilesystemAdapter::class)->addTag('cache.pool')->addMethodCall('setCallbackWrapper', [new Reference('dispatcher')]);
+
+        (new CacheTracingPass())->process($container);
+
+        self::assertFalse($container->hasDefinition('app.early.otel'));
     }
 }

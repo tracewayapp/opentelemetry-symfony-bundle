@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 
+use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\Context\ScopeInterface;
+use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SemConv\Attributes\ClientAttributes;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use OpenTelemetry\SemConv\Attributes\HttpAttributes;
@@ -21,6 +23,7 @@ use OpenTelemetry\SemConv\Incubating\Attributes\HttpIncubatingAttributes;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
@@ -29,11 +32,16 @@ use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Instrumentation\WhenFreed;
 use Traceway\OpenTelemetryBundle\Routing\RouteTemplateResolver;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
+use Traceway\OpenTelemetryBundle\Util\FragmentFailure;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
 /**
@@ -51,16 +59,8 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
     private readonly RouteTemplateResolver $routeTemplateResolver;
 
-    /** @var \WeakMap<Request, array{span?: SpanInterface, scope?: ScopeInterface, exception?: \Throwable, responded?: bool}> */
+    /** @var \WeakMap<Request, array{open: OpenSpan, context: ContextInterface, freed: WhenFreed, responded?: bool}> */
     private \WeakMap $requestData;
-
-    /**
-     * Held strongly, in attach order: a worker can free an aborted request before
-     * it resets services, and the WeakMap entry holding its scope goes with it.
-     *
-     * @var array<int, array{ScopeInterface, SpanInterface}>
-     */
-    private array $openScopes = [];
 
     /**
      * @param string   $tracerName               Instrumentation library name
@@ -68,6 +68,8 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
      * @param bool     $recordClientIp           Whether to record client.address
      * @param int      $errorStatusThreshold     HTTP status codes >= this are marked as errors
      * @param int      $recordExceptionMinStatus Skip recordException() for HTTP exceptions below this status (0 = record all)
+     * @param string[] $capturedRequestHeaders   Request headers to record as http.request.header.*
+     * @param string[] $capturedResponseHeaders  Response headers to record as http.response.header.*
      */
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
@@ -76,6 +78,8 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         private readonly int $errorStatusThreshold = 500,
         ?RouteTemplateResolver $routeTemplateResolver = null,
         private readonly int $recordExceptionMinStatus = 0,
+        private readonly array $capturedRequestHeaders = [],
+        private readonly array $capturedResponseHeaders = [],
     ) {
         $this->excludedPaths = array_values($excludedPaths);
         $this->requestData = new \WeakMap();
@@ -98,7 +102,10 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
                 ['onFinishRequestDetachScope', -256],
                 ['onFinishRequestEndSpan', -256],
             ],
-            KernelEvents::TERMINATE => ['onTerminate', -1024],
+            KernelEvents::TERMINATE => [
+                ['onTerminateStart', 1024],
+                ['onTerminate', -1024],
+            ],
         ];
     }
 
@@ -111,6 +118,11 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         $request = $event->getRequest();
 
         if ($this->isExcluded($request)) {
+            return;
+        }
+
+        // Without a traced main request (excluded path, rejected host) a sub-request would become a trace of its own.
+        if (!$event->isMainRequest() && !Span::getCurrent()->getContext()->isValid()) {
             return;
         }
 
@@ -143,10 +155,18 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             $span->setAttribute('traceway.distributed_trace_id', $distributedTraceId);
         }
 
-        $scope = $span->storeInContext($parentContext)->activate();
+        $context = $span->storeInContext($parentContext);
+        if ($event->isMainRequest()) {
+            $context = MainSpan::storeIn($context, $span);
+        }
 
-        $this->requestData[$request] = ['span' => $span, 'scope' => $scope];
-        $this->openScopes[spl_object_id($scope)] = [$scope, $span];
+        $open = OpenSpan::activate($this, $span, $context);
+        $this->requestData[$request] = ['open' => $open, 'context' => $context, 'freed' => new WhenFreed(static function () use ($open): void {
+            // Set by kernel.finish_request; until then the kernel is still at work, and reset() or the shutdown closes the span.
+            if (null !== $open->endTimestamp) {
+                $open->endUnfinished();
+            }
+        })];
     }
 
     /**
@@ -173,33 +193,72 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
     public function onException(ExceptionEvent $event): void
     {
-        $span = $this->getSpan($event->getRequest());
-        if (null === $span || !$span->isRecording()) {
+        $data = $this->requestData[$event->getRequest()] ?? null;
+        if (null === $data || !$data['open']->span->isRecording()) {
             return;
         }
 
         $throwable = $event->getThrowable();
-        if ($this->shouldRecordException($throwable)) {
-            $span->recordException($throwable);
+        if ($throwable !== $data['open']->recordedFailure && $this->shouldRecordException($throwable)) {
+            SpanFailure::recordException($data['open']->span, $throwable);
         }
+
+        // The page goes on rendering without the fragment that failed.
+        if (FragmentFailure::isReportedBy($event)) {
+            return;
+        }
+
+        // Keeps the error page out of the template span the exception left open.
+        $data['open']->closeAbandoned();
 
         // Error status is irreversible, so defer the decision until the final status is known:
         // semconv says 4xx on SERVER spans MUST stay unset, and listeners may map any exception to 4xx.
-        $data = $this->requestData[$event->getRequest()] ?? [];
-        $data['exception'] = $throwable;
-        $this->requestData[$event->getRequest()] = $data;
+        $data['open']->failure = $throwable;
     }
 
     public function onResponse(ResponseEvent $event): void
     {
-        if (!$this->applyResponse($event->getRequest(), $event->getResponse())) {
+        $response = $event->getResponse();
+        $isRecorded = $this->applyResponse($event->getRequest(), $response);
+
+        if (!$event->isMainRequest()) {
             return;
         }
 
-        if ($event->isMainRequest()) {
-            $response = $event->getResponse();
+        // Also when the request is not sampled: without its context, every span of the callback would start a trace.
+        $this->traceStream($event->getRequest(), $response);
+        if ($isRecorded) {
             Globals::responsePropagator()->inject($response, ResponsePropagationSetter::instance(), Context::getCurrent());
         }
+    }
+
+    /** The callback runs after the kernel detached the request scope, while the response is being sent. */
+    private function traceStream(Request $request, Response $response): void
+    {
+        $data = $this->requestData[$request] ?? null;
+        if (null === $data || !$response instanceof StreamedResponse || null === $callback = $response->getCallback()) {
+            return;
+        }
+
+        ['open' => $open, 'context' => $context] = $data;
+        $response->setCallback(static function () use ($callback, $open, $context): void {
+            $open->endTimestamp = null;
+            $open->resume($context);
+
+            try {
+                $callback();
+            } catch (\Throwable $e) {
+                SpanFailure::record($open->span, $e);
+                // Symfony's error handler reports it once more, through kernel.exception.
+                $open->recordedFailure = $e;
+
+                throw $e;
+            } finally {
+                $open->detach();
+                // After a failure here kernel.terminate may never come, and a worker would idle until reset() ends the span.
+                $open->endTimestamp = Clock::getDefault()->now();
+            }
+        });
     }
 
     /**
@@ -207,34 +266,44 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
      */
     private function applyResponse(Request $request, Response $response): bool
     {
-        $span = $this->getSpan($request);
-        if (null === $span || !$span->isRecording()) {
+        $data = $this->requestData[$request] ?? null;
+        if (null === $data || !$data['open']->span->isRecording()) {
             return false;
         }
 
-        $data = $this->requestData[$request] ?? [];
-        $exception = $data['exception'] ?? null;
-        unset($data['exception']);
+        $span = $data['open']->span;
+        $exception = $data['open']->failure;
+        $data['open']->failure = null;
+        // An error page for what failed after the response was sent is one the client never saw.
+        $isTooLate = ($data['responded'] ?? false) && null !== $data['open']->endTimestamp;
         $data['responded'] = true;
         $this->requestData[$request] = $data;
 
         $statusCode = $response->getStatusCode();
-        $span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $statusCode);
+        if (!$isTooLate) {
+            $span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $statusCode);
 
-        $requestBodySize = $request->headers->get('Content-Length');
-        if (null !== $requestBodySize && ctype_digit($requestBodySize)) {
-            $span->setAttribute(HttpIncubatingAttributes::HTTP_REQUEST_BODY_SIZE, (int) $requestBodySize);
+            $requestBodySize = $request->headers->get('Content-Length');
+            if (null !== $requestBodySize && ctype_digit($requestBodySize)) {
+                $span->setAttribute(HttpIncubatingAttributes::HTTP_REQUEST_BODY_SIZE, (int) $requestBodySize);
+            }
+
+            $responseBodySize = $response->headers->get('Content-Length');
+            if (null !== $responseBodySize && ctype_digit($responseBodySize)) {
+                $span->setAttribute(HttpIncubatingAttributes::HTTP_RESPONSE_BODY_SIZE, (int) $responseBodySize);
+            }
+
+            if ([] !== $this->capturedResponseHeaders) {
+                $span->setAttributes(CapturedHeaders::attributes(CapturedHeaders::RESPONSE, array_values($this->capturedResponseHeaders), static fn (string $name): array => CapturedHeaders::fromArray($response->headers->all(), $name)));
+            }
         }
 
-        $responseBodySize = $response->headers->get('Content-Length');
-        if (null !== $responseBodySize && ctype_digit($responseBodySize)) {
-            $span->setAttribute(HttpIncubatingAttributes::HTTP_RESPONSE_BODY_SIZE, (int) $responseBodySize);
-        }
+        // The error page is rendered by a sub-request of its own, which succeeded when it returns a 500.
+        $isErrorPage = $request->attributes->get('exception') instanceof \Throwable;
 
-        if ($statusCode >= $this->errorStatusThreshold) {
+        if ($statusCode >= $this->errorStatusThreshold && !$isErrorPage) {
             if ($exception instanceof \Throwable) {
-                $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($exception));
-                $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+                SpanFailure::mark($span, $exception);
             } else {
                 $span->setAttribute(ErrorAttributes::ERROR_TYPE, (string) $statusCode);
                 $span->setStatus(StatusCode::STATUS_ERROR);
@@ -246,35 +315,51 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
     public function onFinishRequestDetachScope(FinishRequestEvent $event): void
     {
-        $this->detachScope($event->getRequest());
+        $open = ($this->requestData[$event->getRequest()] ?? [])['open'] ?? null;
+        if (null === $open) {
+            return;
+        }
+
+        $open->detach();
+        // Used when kernel.terminate never comes, as for the main requests HttpCache makes for ESI fragments.
+        $open->endTimestamp = Clock::getDefault()->now();
     }
 
     /**
      * End sub-request spans immediately. Main request spans are ended on TERMINATE.
-     *
-     * The exception check is defensive: normally onResponse clears the attribute,
-     * but if the response event itself fails, the exception flag may still be set.
      */
     public function onFinishRequestEndSpan(FinishRequestEvent $event): void
     {
         $request = $event->getRequest();
-        $span = $this->getSpan($request);
-        if (null === $span) {
+        $data = $this->requestData[$request] ?? null;
+        if (null === $data) {
             return;
         }
 
-        $data = $this->requestData[$request] ?? [];
-        $exception = $data['exception'] ?? null;
+        $span = $data['open']->span;
+        $exception = $data['open']->failure;
         if ($exception instanceof \Throwable) {
             // No response was produced, so the request genuinely ended with this error.
-            $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($exception));
-            $span->setStatus(StatusCode::STATUS_ERROR, $exception->getMessage());
+            SpanFailure::mark($span, $exception);
         } elseif ($event->isMainRequest()) {
             return;
+        } elseif (!($data['responded'] ?? false)) {
+            // The exception goes to whoever made the sub-request without passing through kernel.exception.
+            $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorAttributes::ERROR_TYPE_VALUE_OTHER);
+            $span->setStatus(StatusCode::STATUS_ERROR, 'The sub-request did not produce a response');
         }
 
-        $span->end();
+        $data['open']->end();
         unset($this->requestData[$request]);
+    }
+
+    /** The response is sent by now; what terminate listeners do next is not part of the request. */
+    public function onTerminateStart(TerminateEvent $event): void
+    {
+        $open = ($this->requestData[$event->getRequest()] ?? [])['open'] ?? null;
+        if (null !== $open) {
+            $open->endTimestamp = Clock::getDefault()->now();
+        }
     }
 
     /**
@@ -285,38 +370,27 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     {
         $request = $event->getRequest();
 
-        // kernel.finish_request normally detached it already. When the kernel or a
-        // listener skipped that event (Symfony 8.1.0 did on exception responses),
-        // the scope would otherwise stay active into the next request of a worker.
-        $this->detachScopesAbove($request);
-        $this->detachScope($request);
-
-        // Likewise kernel.response: the response that was sent still carries the status.
+        // The sent response stands in when kernel.response was skipped, as Symfony 8.1.0 did on exceptions.
         if (!(($this->requestData[$request] ?? [])['responded'] ?? false)) {
             $this->applyResponse($request, $event->getResponse());
         }
 
-        $span = $this->getSpan($request);
-        $span?->end();
+        $open = ($this->requestData[$request] ?? [])['open'] ?? null;
+        $open?->end($open->endTimestamp);
 
         unset($this->requestData[$request]);
+    }
+
+    public function __destruct()
+    {
+        OpenSpan::drain($this);
     }
 
     public function reset(): void
     {
         $this->resetTracer();
-
-        // Drain aborted requests so their scopes can't parent the next request. Newest first, as scopes nest.
-        foreach (array_reverse($this->openScopes) as [$scope, $span]) {
-            $scope->detach();
-            $span->end();
-        }
-        $this->openScopes = [];
-        foreach ($this->requestData as $data) {
-            if (isset($data['span'])) {
-                $data['span']->end();
-            }
-        }
+        // Ends aborted requests so their scopes can't parent the next request.
+        OpenSpan::drain($this);
         $this->requestData = new \WeakMap();
     }
 
@@ -343,49 +417,11 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
     private function getSpan(Request $request): ?SpanInterface
     {
-        return ($this->requestData[$request] ?? [])['span'] ?? null;
-    }
-
-    // A sub-request that skipped kernel.finish_request too left its scope above this one; scopes nest, so those go first.
-    private function detachScopesAbove(Request $request): void
-    {
-        $scope = ($this->requestData[$request] ?? [])['scope'] ?? null;
-        if (null === $scope) {
-            return;
-        }
-
-        $above = [];
-        $found = false;
-        foreach ($this->openScopes as $id => $entry) {
-            if ($found) {
-                $above[$id] = $entry;
-            } elseif ($entry[0] === $scope) {
-                $found = true;
-            }
-        }
-
-        foreach (array_reverse($above, true) as $id => [$aboveScope, $span]) {
-            unset($this->openScopes[$id]);
-            $aboveScope->detach();
-            $span->end();
-        }
-    }
-
-    private function detachScope(Request $request): void
-    {
-        $data = $this->requestData[$request] ?? null;
-        if (!isset($data['scope'])) {
-            return;
-        }
-
-        unset($this->openScopes[spl_object_id($data['scope'])]);
-        $data['scope']->detach();
-        unset($data['scope']);
-        $this->requestData[$request] = $data;
+        return (($this->requestData[$request] ?? [])['open'] ?? null)?->span;
     }
 
     /**
-     * @return array<string, string|int|null>
+     * @return array<string, string|int|list<string>|null>
      */
     private function requestAttributes(Request $request): array
     {
@@ -394,7 +430,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $attributes = [
             HttpAttributes::HTTP_REQUEST_METHOD => $normalizedMethod,
-            UrlAttributes::URL_PATH => $request->getPathInfo(),
+            UrlAttributes::URL_PATH => $request->getBaseUrl().$request->getPathInfo(),
             UrlAttributes::URL_SCHEME => $request->getScheme(),
             ServerAttributes::SERVER_ADDRESS => $request->getHost(),
             ServerAttributes::SERVER_PORT => $request->getPort(),
@@ -408,7 +444,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         // The direct TCP peer, distinct from the proxy-resolved client.address.
         $peerAddress = $request->server->get('REMOTE_ADDR');
-        if (\is_string($peerAddress) && '' !== $peerAddress) {
+        if ($this->recordClientIp && \is_string($peerAddress) && '' !== $peerAddress) {
             $attributes[NetworkAttributes::NETWORK_PEER_ADDRESS] = $peerAddress;
 
             $peerPort = $request->server->get('REMOTE_PORT');
@@ -427,6 +463,10 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             if (null !== $clientIp) {
                 $attributes[ClientAttributes::CLIENT_ADDRESS] = $clientIp;
             }
+        }
+
+        if ([] !== $this->capturedRequestHeaders) {
+            $attributes += CapturedHeaders::attributes(CapturedHeaders::REQUEST, array_values($this->capturedRequestHeaders), static fn (string $name): array => CapturedHeaders::fromArray($request->headers->all(), $name));
         }
 
         return $attributes;

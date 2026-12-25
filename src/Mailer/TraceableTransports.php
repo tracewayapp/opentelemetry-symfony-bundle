@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Mailer;
 
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\RawMessage;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Decorates the `mailer.transports` service (the {@see TransportInterface}
@@ -51,6 +51,7 @@ final class TraceableTransports implements TransportInterface, ResetInterface
             ->spanBuilder($spanName)
             ->setSpanKind(SpanKind::KIND_CLIENT)
             ->setAttribute('messaging.system', 'symfony_mailer')
+            ->setAttribute('messaging.system.name', 'symfony_mailer')
             ->setAttribute('messaging.operation.name', 'send')
             ->setAttribute('messaging.operation.type', 'send');
 
@@ -59,7 +60,7 @@ final class TraceableTransports implements TransportInterface, ResetInterface
         }
 
         $span = $builder->startSpan();
-        $scope = $span->activate();
+        $open = OpenSpan::activate($this, $span);
 
         try {
             $sent = $this->decorated->send($message, $envelope);
@@ -69,14 +70,11 @@ final class TraceableTransports implements TransportInterface, ResetInterface
 
             return $sent;
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setAttribute('error.type', ErrorTypeResolver::resolve($e));
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            SpanFailure::record($span, $e);
 
             throw $e;
         } finally {
-            $scope->detach();
-            $span->end();
+            $open->end();
         }
     }
 

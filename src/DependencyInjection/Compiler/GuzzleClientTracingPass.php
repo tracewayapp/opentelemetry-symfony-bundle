@@ -48,6 +48,7 @@ final class GuzzleClientTracingPass implements CompilerPassInterface
         $middleware = new Definition(OpenTelemetryMiddleware::class);
         $middleware->setArgument('$tracerName', $tracerName);
         $middleware->setArgument('$excludedHosts', $excludedHosts);
+        self::applyClientOptions($container, $middleware);
         $middleware->setArgument('$meter', self::meterReference($container));
         $middleware->setPublic(true);
         $middleware->addTag('kernel.reset', ['method' => 'reset']);

@@ -1,0 +1,40 @@
+[[live-check.matchers]]
+id = "http.server"
+sample_type = "span"
+when = 'kind == "server"'
+signal = "http.server.request"
+[[live-check.matchers]]
+id = "http.client"
+sample_type = "span"
+when = 'kind == "client" && "http.request.method" in attributes'
+signal = "http.client.request"
+[[live-check.matchers]]
+id = "db"
+sample_type = "span"
+when = '"db.system.name" in attributes'
+signal = "db.client.operation"
+[[live-check.matchers]]
+id = "messaging.send"
+sample_type = "span"
+when = 'kind == "producer" && attributes["messaging.operation.name"] == "send"'
+signal = "messaging.producer.send"
+[[live-check.matchers]]
+id = "messaging.create"
+sample_type = "span"
+when = 'kind == "producer" && attributes["messaging.operation.name"] == "create"'
+signal = "messaging.producer.create"
+[[live-check.matchers]]
+id = "messaging.client.send"
+sample_type = "span"
+when = 'kind == "client" && "messaging.operation.name" in attributes'
+signal = "messaging.client.send"
+[[live-check.matchers]]
+id = "messaging.process"
+sample_type = "span"
+when = 'kind == "consumer"'
+signal = "messaging.consumer.process"
+[[live-check.matchers]]
+id = "cli"
+sample_type = "span"
+when = '"process.exit.code" in attributes'
+signal = "cli.execute"

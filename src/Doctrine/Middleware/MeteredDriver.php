@@ -20,15 +20,18 @@ final class MeteredDriver extends AbstractDriverMiddleware
 
     public function connect(array $params): Connection
     {
-        $connection = parent::connect($params);
+        $start = hrtime(true);
+        $dbSystem = DbSystemResolver::forDriver($this, $params);
 
-        $recorder = new DbMetricRecorder(
-            $this->meterName,
-            DbSystemResolver::resolve($params),
-            $params['dbname'] ?? null,
-            DbSystemResolver::serverAddress($params),
-            DbSystemResolver::serverPort($params),
-        );
+        try {
+            $connection = parent::connect($params);
+        } catch (\Throwable $e) {
+            $this->recorder($dbSystem, $params)->record('CONNECT', $start, $e);
+
+            throw $e;
+        }
+
+        $recorder = $this->recorder(DbSystemResolver::forConnection($dbSystem, $connection), $params);
 
         return self::isDbal4()
             ? new MeteredConnectionDbal4($connection, $recorder)
@@ -41,5 +44,19 @@ final class MeteredDriver extends AbstractDriverMiddleware
         static $result = null;
 
         return $result ??= !interface_exists(\Doctrine\DBAL\VersionAwarePlatformDriver::class);
+    }
+
+    /** @param array<string, mixed> $params */
+    private function recorder(string $dbSystem, array $params): DbMetricRecorder
+    {
+        $dbName = DbSystemResolver::databaseName($params);
+
+        return new DbMetricRecorder(
+            $this->meterName,
+            $dbSystem,
+            \is_string($dbName) ? $dbName : null,
+            DbSystemResolver::serverAddress($params, $dbSystem),
+            DbSystemResolver::serverPort($params, $dbSystem),
+        );
     }
 }

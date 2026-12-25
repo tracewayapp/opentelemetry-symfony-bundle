@@ -31,6 +31,21 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
         'open_telemetry.messenger.metrics_middleware' => 'open_telemetry.metrics.messenger.all_buses',
     ];
 
+    private const DISPATCH_CONTEXT_ID = 'open_telemetry.messenger.dispatch_context_middleware';
+
+    /** FrameworkBundle's own middleware ahead of the application's, up to Symfony 8.2. */
+    private const LEADING_MIDDLEWARE_IDS = [
+        'add_default_stamps_middleware',
+        'add_bus_name_stamp_middleware',
+        'reject_redelivered_message_middleware',
+        'decode_failed_message_middleware',
+        'flow_context',
+        'dispatch_on_failure',
+        'dispatch_after_current_bus',
+        'failed_message_processing_middleware',
+        'deduplicate_middleware',
+    ];
+
     private const TERMINAL_MIDDLEWARE_IDS = [
         'send_message',
         'messenger.middleware.send_message',
@@ -55,6 +70,11 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
 
         foreach ($middlewareByBus as $busId => $serviceIds) {
             $this->insert($container, $busId.'.middleware', $serviceIds);
+        }
+
+        // Also for a bus whose configuration lists the tracing middleware by hand.
+        foreach (array_keys($middlewareByBus + $container->findTaggedServiceIds('messenger.bus')) as $busId) {
+            $this->insertDispatchContext($container, $busId.'.middleware');
         }
     }
 
@@ -93,25 +113,24 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
         $middlewareToInsert = [];
 
         foreach ($serviceIds as $serviceId) {
-            // Listed by hand under either id: inserting it again would trace every message twice.
-            foreach ([$serviceId, self::OPENTELEMETRY_MIDDLEWARE_IDS[$serviceId]] as $id) {
-                if (\in_array($id, $middlewareIds, true) || \in_array('messenger.middleware.'.$id, $middlewareIds, true)) {
-                    continue 2;
-                }
+            // Inserting one that is listed by hand would trace every message twice.
+            if (!$this->isListed($serviceId, $middlewareIds)) {
+                $middlewareToInsert[] = ['id' => $serviceId];
             }
-
-            $middlewareToInsert[] = ['id' => $serviceId];
         }
 
         if ([] === $middlewareToInsert) {
             return;
         }
 
-        $position = \count($middlewares);
+        // Outside doctrine_transaction and the like, whose flush after the handler can still fail the message.
+        $position = 0;
         foreach ($middlewareIds as $key => $id) {
             if (\in_array($id, self::TERMINAL_MIDDLEWARE_IDS, true)) {
-                $position = $key;
                 break;
+            }
+            if (\in_array(str_replace('messenger.middleware.', '', $id), self::LEADING_MIDDLEWARE_IDS, true)) {
+                $position = $key + 1;
             }
         }
 
@@ -122,5 +141,36 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
         ];
 
         $container->setParameter($parameter, $newMiddlewares);
+    }
+
+    /**
+     * @param list<string> $middlewareIds
+     */
+    private function isListed(string $serviceId, array $middlewareIds): bool
+    {
+        foreach ([$serviceId, self::OPENTELEMETRY_MIDDLEWARE_IDS[$serviceId]] as $id) {
+            if (\in_array($id, $middlewareIds, true) || \in_array('messenger.middleware.'.$id, $middlewareIds, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function insertDispatchContext(ContainerBuilder $container, string $parameter): void
+    {
+        if (!$container->hasParameter($parameter) || !$container->has(self::DISPATCH_CONTEXT_ID)) {
+            return;
+        }
+
+        /** @var list<array{id: string, arguments?: array<int|string, mixed>}> $middlewares */
+        $middlewares = $container->getParameter($parameter);
+        $ids = array_column($middlewares, 'id');
+
+        if (\in_array(self::DISPATCH_CONTEXT_ID, $ids, true) || [] === array_intersect(['dispatch_after_current_bus', 'messenger.middleware.dispatch_after_current_bus'], $ids) || !$this->isListed('open_telemetry.messenger.middleware', $ids)) {
+            return;
+        }
+
+        $container->setParameter($parameter, [['id' => self::DISPATCH_CONTEXT_ID], ...$middlewares]);
     }
 }

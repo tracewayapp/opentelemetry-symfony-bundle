@@ -14,7 +14,10 @@ use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\Console\Event\ConsoleCommandEvent;
 use Symfony\Component\Console\Event\ConsoleErrorEvent;
 use Symfony\Component\Console\Event\ConsoleTerminateEvent;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\StringInput;
 use Symfony\Component\Console\Output\NullOutput;
 use Traceway\OpenTelemetryBundle\EventSubscriber\ConsoleSubscriber;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
@@ -280,24 +283,47 @@ final class ConsoleSubscriberTest extends TestCase
         self::assertSame('app:crash', $spans[0]->getName());
     }
 
-    public function testCommandArgsRecordedAsProcessArgvArray(): void
+    public function testCommandArgsKeepNamesAndRedactValues(): void
     {
+        $args = $this->recordedArgs(['bin/console', 'app:import', 'customers.csv', '--password=hunter2', '--env', 'prod', '-vv', '-psecret', '--', 'tail'], new ConsoleSubscriber());
+
+        self::assertSame(['bin/console', 'app:import', 'REDACTED', '--password=REDACTED', '--env', 'REDACTED', '-vv', '-pREDACTED', '--', 'REDACTED'], $args);
+    }
+
+    public function testCommandArgsRecordedVerbatimWhenEnabled(): void
+    {
+        $argv = ['bin/console', 'app:import', '--limit=10'];
+
+        self::assertSame($argv, $this->recordedArgs($argv, new ConsoleSubscriber(recordArguments: true)));
+    }
+
+    public function testACommandRunFromCodeReportsItsOwnArguments(): void
+    {
+        $argv = ['bin/console', 'messenger:consume', 'scheduler_main'];
+
+        self::assertSame(['app:import', '--name=a b'], $this->recordedArgs($argv, new ConsoleSubscriber(recordArguments: true), new StringInput("app:import --name='a b'")));
+        $this->exporter->getStorage()->exchangeArray([]);
+        self::assertSame(["it's", '--name=a "b"'], $this->recordedArgs($argv, new ConsoleSubscriber(recordArguments: true), new ArrayInput(['who' => "it's", '--name' => 'a "b"'])));
+    }
+
+    /**
+     * @param list<string> $argv
+     */
+    private function recordedArgs(array $argv, ConsoleSubscriber $subscriber, ?InputInterface $input = null): mixed
+    {
+        $original = $_SERVER['argv'];
+        $_SERVER['argv'] = $argv;
+        $input ??= new ArgvInput();
         $command = new Command('app:import');
-        $input = new ArrayInput([]);
-        $output = new NullOutput();
 
-        $this->subscriber->onCommand(new ConsoleCommandEvent($command, $input, $output));
-        $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, $output, Command::SUCCESS));
-
-        $attributes = $this->exporter->getSpans()[0]->getAttributes()->toArray();
-
-        // Per CLI semconv this is the real process argv (here: phpunit's), as a string array.
-        self::assertArrayHasKey('process.command_args', $attributes);
-        self::assertIsArray($attributes['process.command_args']);
-        self::assertNotEmpty($attributes['process.command_args']);
-        foreach ($attributes['process.command_args'] as $arg) {
-            self::assertIsString($arg);
+        try {
+            $subscriber->onCommand(new ConsoleCommandEvent($command, $input, new NullOutput()));
+            $subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, new NullOutput(), Command::SUCCESS));
+        } finally {
+            $_SERVER['argv'] = $original;
         }
+
+        return $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args');
     }
 
     public function testRequiredProcessAttributesRecorded(): void
@@ -432,7 +458,7 @@ final class ConsoleSubscriberTest extends TestCase
             $_SERVER['argv'] = $argv;
         }
 
-        self::assertSame(['--limit=10'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
+        self::assertSame(['--limit=REDACTED'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
     }
 
     public function testErrorAndExitCodeOnAnOrphanSpanWithoutACommand(): void
@@ -474,5 +500,36 @@ final class ConsoleSubscriberTest extends TestCase
 
         self::assertCount(1, $this->exporter->getSpans());
         self::assertNull(Context::storage()->scope());
+    }
+
+    public function testInputThatCannotBecomeAStringDoesNotBreakTheCommand(): void
+    {
+        $input = new ArrayInput(['command' => 'app:import', 'since' => new \DateTimeImmutable(), 'until' => null]);
+        $this->subscriber->onCommand(new ConsoleCommandEvent($command = new Command('app:import'), $input, new NullOutput()));
+        $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, new NullOutput(), Command::SUCCESS));
+
+        self::assertSame(['app:import'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
+    }
+
+    public function testArgumentsAfterADoubleDashAreNotTakenForOptions(): void
+    {
+        $input = new StringInput('app:login --verbose -- --S3cr3t');
+        $this->subscriber->onCommand(new ConsoleCommandEvent($command = new Command('app:login'), $input, new NullOutput()));
+        $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, new NullOutput(), Command::SUCCESS));
+
+        self::assertSame(['app:login', '--verbose', '--', 'REDACTED'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
+    }
+
+    public function testQuotedValueOfAShortOptionIsNotSplit(): void
+    {
+        if (!method_exists(StringInput::class, 'getRawTokens')) {
+            self::markTestSkipped('Symfony 7.1 gives the tokens.');
+        }
+
+        $input = new StringInput('app:login "-pfirst --S3cr3t"');
+        $this->subscriber->onCommand(new ConsoleCommandEvent($command = new Command('app:login'), $input, new NullOutput()));
+        $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, new NullOutput(), Command::SUCCESS));
+
+        self::assertSame(['app:login', '-pREDACTED'], $this->exporter->getSpans()[0]->getAttributes()->get('process.command_args'));
     }
 }

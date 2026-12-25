@@ -10,35 +10,53 @@ use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
 
 final class TraceableDriver extends AbstractDriverMiddleware
 {
+    private readonly DbTracingOptions $options;
+
     public function __construct(
         Driver $driver,
-        private readonly string $tracerName,
-        private readonly bool $recordStatements,
-        private readonly bool $onlyWithParent = false,
-        private readonly ?DbSpanBudget $spanBudget = null,
+        string $tracerName,
+        bool $recordStatements,
+        bool $onlyWithParent = false,
+        ?DbSpanBudget $spanBudget = null,
+        bool $sanitizeStatements = false,
+        int $minDurationMs = 0,
+        bool $propagateContext = false,
     ) {
         parent::__construct($driver);
+
+        $this->options = new DbTracingOptions($tracerName, $recordStatements, $sanitizeStatements, $onlyWithParent, $spanBudget, $minDurationMs, $propagateContext);
     }
 
     public function connect(array $params): Connection
     {
-        $connection = parent::connect($params);
+        // One driver can serve several nodes (a primary and its replicas), so these belong to this connection attempt.
+        $dbSystem = DbSystemResolver::forDriver($this, $params);
+        $tracer = $this->tracerFor($dbSystem, $params);
 
-        $args = [
-            $connection,
-            $this->tracerName,
-            $this->recordStatements,
-            DbSystemResolver::resolve($params),
-            $params['dbname'] ?? null,
-            DbSystemResolver::serverAddress($params),
-            DbSystemResolver::serverPort($params),
-            $this->onlyWithParent,
-            $this->spanBudget,
-        ];
+        $connection = $tracer->onlyFailure('CONNECT', fn (): Connection => parent::connect($params));
+
+        $connectedSystem = DbSystemResolver::forConnection($dbSystem, $connection);
+        if ($connectedSystem !== $dbSystem) {
+            $tracer = $this->tracerFor($connectedSystem, $params);
+        }
 
         return self::isDbal4()
-            ? new TraceableConnectionDbal4(...$args)
-            : new TraceableConnectionDbal3(...$args);
+            ? new TraceableConnectionDbal4($connection, $tracer)
+            : new TraceableConnectionDbal3($connection, $tracer);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function tracerFor(string $dbSystem, array $params): StatementTracer
+    {
+        return new StatementTracer(
+            $this->options,
+            $dbSystem,
+            DbSystemResolver::databaseName($params),
+            DbSystemResolver::serverAddress($params, $dbSystem),
+            DbSystemResolver::serverPort($params, $dbSystem),
+        );
     }
 
     /**

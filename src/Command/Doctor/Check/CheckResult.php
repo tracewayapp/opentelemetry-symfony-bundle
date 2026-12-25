@@ -4,19 +4,29 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check;
 
+use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
+
 /** @phpstan-type DetailValue scalar|null|array<int|string, scalar|null> */
 final class CheckResult
 {
+    public readonly string $message;
+
+    /** @var array<string, scalar|array<int|string, scalar|null>|null> */
+    public readonly array $details;
+
     /**
      * @param array<string, scalar|array<int|string, scalar|null>|null> $details
      */
     private function __construct(
         public readonly string $name,
         public readonly Status $status,
-        public readonly string $message,
+        string $message,
         public readonly ?string $remediation = null,
-        public readonly array $details = [],
+        array $details = [],
     ) {
+        // Endpoints may hold credentials, and reports get pasted into tickets and CI logs.
+        $this->message = UrlSanitizer::sanitizeText($message);
+        $this->details = array_map(static fn (mixed $value): mixed => \is_string($value) ? UrlSanitizer::sanitizeText($value) : $value, $details);
     }
 
     /**

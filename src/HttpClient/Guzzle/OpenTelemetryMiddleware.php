@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\HttpClient\Guzzle;
 
+use GuzzleHttp\Promise\CancellationException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\TransferStats;
@@ -39,14 +40,20 @@ final class OpenTelemetryMiddleware implements ResetInterface
 
     /**
      * @param string[] $excludedHosts
+     * @param string[] $capturedRequestHeaders
+     * @param string[] $capturedResponseHeaders
+     * @param string[] $propagateTo
      */
     public function __construct(
         string $tracerName = 'opentelemetry-symfony',
         array $excludedHosts = [],
         ?RequestTracer $tracer = null,
         private readonly ?RequestMeter $meter = null,
+        array $capturedRequestHeaders = [],
+        array $capturedResponseHeaders = [],
+        array $propagateTo = [],
     ) {
-        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts);
+        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo);
     }
 
     /**
@@ -82,6 +89,14 @@ final class OpenTelemetryMiddleware implements ResetInterface
                 throw $e;
             }
 
+            // Cancelling the promise returned below skips its callbacks, so this one watches the transport's own.
+            $promise->then(null, function (mixed $reason) use ($span, $measurement): void {
+                if ($reason instanceof CancellationException) {
+                    $span?->end();
+                    null !== $measurement && $this->meter?->recordCancellation($measurement);
+                }
+            });
+
             return $promise->then(
                 function (mixed $response) use ($span, $measurement): mixed {
                     if ($response instanceof ResponseInterface) {
@@ -93,6 +108,10 @@ final class OpenTelemetryMiddleware implements ResetInterface
                     return $response;
                 },
                 function (mixed $reason) use ($span, $measurement): PromiseInterface {
+                    if ($reason instanceof CancellationException) {
+                        return Create::rejectionFor($reason);
+                    }
+
                     $this->fail($span, $measurement, $reason instanceof \Throwable ? $reason : new \RuntimeException(\is_scalar($reason) ? (string) $reason : 'Request rejected'));
 
                     return Create::rejectionFor($reason);

@@ -18,6 +18,7 @@ use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk\TracesSamplerCheck;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Severity;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Status;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
@@ -54,6 +55,14 @@ final class CheckRunnerTest extends TestCase
         self::assertCount(2, $report->checks);
         $names = array_map(static fn ($c) => $c->name, $report->checks);
         self::assertSame(['alpha', 'gamma'], $names);
+    }
+
+    public function testEnvironmentChecksAreSkippedWithAConfigurationFile(): void
+    {
+        $check = new TracesSamplerCheck();
+        $runner = new CheckRunner([$check], CheckTestHelper::globalsStub(), CheckTestHelper::envStub(['OTEL_CONFIG_FILE' => 'otel.yaml', 'OTEL_TRACES_SAMPLER' => 'nonsense']), new ParameterBag());
+
+        self::assertSame(Status::Skipped, $runner->run(skipNetwork: false)->checks[0]->result->status);
     }
 
     public function testNetworkChecksAreSkippedWhenSkipNetworkIsTrue(): void

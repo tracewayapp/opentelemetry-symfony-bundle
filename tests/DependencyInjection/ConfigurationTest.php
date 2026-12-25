@@ -350,6 +350,7 @@ final class ConfigurationTest extends TestCase
             'autoload_enabled' => true,
             'use_putenv' => true,
             'resource_attributes' => ['service.version' => '1.0', 'deployment.environment' => 'dev'],
+            'outage_protection' => ['enabled' => true, 'max_retries' => 1, 'cooldown' => 60],
             'exporter_otlp_headers' => ['other-config-value' => 'abc', 'Authorization' => 'api-key'],
         ];
 

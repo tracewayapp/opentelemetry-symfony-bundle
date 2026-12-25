@@ -11,18 +11,9 @@ use Doctrine\DBAL\Driver\Statement;
 
 final class TraceableConnectionDbal4 extends AbstractConnectionMiddleware
 {
-    use TraceableDbalTrait;
-
     public function __construct(
         Connection $connection,
-        private readonly string $tracerName,
-        private readonly bool $recordStatements,
-        private readonly string $dbSystem,
-        private readonly ?string $dbName,
-        private readonly ?string $serverAddress,
-        private readonly ?int $serverPort,
-        private readonly bool $onlyWithParent = false,
-        private readonly ?DbSpanBudget $spanBudget = null,
+        private readonly StatementTracer $tracer,
     ) {
         parent::__construct($connection);
     }
@@ -30,41 +21,34 @@ final class TraceableConnectionDbal4 extends AbstractConnectionMiddleware
     public function prepare(string $sql): Statement
     {
         return new TraceableStatementDbal4(
-            parent::prepare($sql),
-            $this->tracerName,
-            $this->recordStatements,
-            $this->dbSystem,
-            $this->dbName,
-            $this->serverAddress,
-            $this->serverPort,
+            $this->tracer->onlyFailure($sql, fn (): Statement => parent::prepare($this->tracer->withContext($sql))),
+            $this->tracer,
             $sql,
-            $this->onlyWithParent,
-            $this->spanBudget,
         );
     }
 
     public function query(string $sql): Result
     {
-        return $this->traced($sql, fn (): Result => parent::query($sql));
+        return $this->tracer->statement($sql, fn (): Result => parent::query($this->tracer->withContext($sql)));
     }
 
     public function exec(string $sql): int
     {
-        return (int) $this->traced($sql, fn (): int|string => parent::exec($sql));
+        return (int) $this->tracer->statement($sql, fn (): int|string => parent::exec($this->tracer->withContext($sql)));
     }
 
     public function beginTransaction(): void
     {
-        $this->traced('BEGIN', function (): void { parent::beginTransaction(); });
+        $this->tracer->transaction('BEGIN', function (): void { parent::beginTransaction(); });
     }
 
     public function commit(): void
     {
-        $this->traced('COMMIT', function (): void { parent::commit(); });
+        $this->tracer->transaction('COMMIT', function (): void { parent::commit(); });
     }
 
     public function rollBack(): void
     {
-        $this->traced('ROLLBACK', function (): void { parent::rollBack(); });
+        $this->tracer->transaction('ROLLBACK', function (): void { parent::rollBack(); });
     }
 }

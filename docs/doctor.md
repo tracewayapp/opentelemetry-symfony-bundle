@@ -27,7 +27,7 @@ Bundle configuration
   ○ logs.export.enabled is false
 
 Connectivity
-  ✓ OTLP endpoint reachable (HTTP 404, 7ms)
+  ✓ OTLP endpoint accepts exports (HTTP 200, 7ms)
 
 Results: 10 ok, 0 warning, 0 error, 3 skipped, 1 info
 ```
@@ -39,7 +39,7 @@ The command is also discoverable in the `debug:` namespace as `debug:traceway`.
 | Flag | Default | Purpose |
 |---|---|---|
 | `--format=text\|json` | `text` | `json` emits a versioned envelope for CI consumption |
-| `--skip-network` | off | Skip reachability checks (useful in CI without backend access) |
+| `--skip-network` | off | Skip the check that sends an empty export, with your configured headers, to the OTLP endpoint (useful in CI without backend access) |
 | `--only=name1,name2` | all | Restrict to specific check names |
 | `--fail-on=info\|warning\|error` | `error` | Severity threshold for exit code 1 |
 | `--timeout=N` | `1.0` | Network probe timeout in seconds |
@@ -71,6 +71,10 @@ The `opentelemetry-php-contrib` packages hook PHP functions through `ext-opentel
 | `opentelemetry-auto-psr3` | `psr3` | log trace-context injection, and every log record in export mode |
 
 Contrib packages that instrument what the bundle does not, such as `opentelemetry-auto-mongodb` or `opentelemetry-auto-ext-amqp`, compose with it without duplicates; keep them enabled.
+
+## With a configuration file
+
+When `OTEL_CONFIG_FILE` is set, the SDK takes everything from that file and ignores its other variables. The doctor then skips the checks of those variables. The bundle's `sdk.*` and `metrics.temporality` options have no effect either, as they work through them, and `traces.id_generator: xray` replaces the file's tracer provider.
 
 ## Extending with custom checks
 

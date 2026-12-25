@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Twig;
 
-use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
-use OpenTelemetry\Context\ScopeInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Twig\Extension\AbstractExtension;
 use Twig\Profiler\NodeVisitor\ProfilerNodeVisitor;
@@ -32,8 +31,8 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
 {
     use TracerAwareTrait;
 
-    /** @var \SplObjectStorage<Profile, array{SpanInterface, ScopeInterface}> */
-    private \SplObjectStorage $spans;
+    /** @var \WeakMap<Profile, OpenSpan> A template that throws never gets to leave(). */
+    private \WeakMap $spans;
 
     /** @var string[] */
     private readonly array $excludedTemplates;
@@ -46,12 +45,12 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
         array $excludedTemplates = [],
     ) {
         $this->excludedTemplates = array_values($excludedTemplates);
-        $this->spans = new \SplObjectStorage();
+        $this->spans = new \WeakMap();
     }
 
     public function __destruct()
     {
-        $this->drainOrphans(suppressScopeNotice: true);
+        OpenSpan::drain($this);
     }
 
     /**
@@ -64,13 +63,14 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
 
     public function reset(): void
     {
-        $this->drainOrphans(suppressScopeNotice: true);
+        OpenSpan::drain($this);
+        $this->spans = new \WeakMap();
         $this->resetTracer();
     }
 
     public function enter(Profile $profile): void
     {
-        if (!$this->isEnabled() || !$profile->isTemplate() || $this->isExcluded($profile->getTemplate())) {
+        if (!$profile->isTemplate() || !$this->isEnabled() || SampledOut::isCurrent() || $this->isExcluded($profile->getTemplate())) {
             return;
         }
 
@@ -80,8 +80,8 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
             ->setAttribute('twig.template', $profile->getTemplate())
             ->startSpan();
 
-        $scope = $span->activate();
-        $this->spans[$profile] = [$span, $scope];
+        // Twig's profiler hooks are not exception-safe: a throwing template skips leave(), and the enclosing span closes it.
+        $this->spans[$profile] = OpenSpan::activate($this, $span, abandonedMessage: 'Template rendering did not complete');
     }
 
     public function leave(Profile $profile): void
@@ -90,62 +90,9 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
             return;
         }
 
-        $this->closeNestedOrphans($profile);
-
-        [$span, $scope] = $this->spans[$profile];
+        $open = $this->spans[$profile];
         $this->spans->offsetUnset($profile);
-
-        $span->end();
-        $scope->detach();
-    }
-
-    /**
-     * Twig's profiler hooks are not exception-safe: a throwing template skips
-     * its leave() call. Any span entered after the one now leaving is such an
-     * orphan — close them in reverse order so scope detaching stays nested,
-     * and mark them failed since their render never completed.
-     */
-    private function closeNestedOrphans(Profile $current): void
-    {
-        $orphans = [];
-        $seen = false;
-
-        foreach ($this->spans as $profile) {
-            if ($seen) {
-                $orphans[] = $profile;
-            } elseif ($profile === $current) {
-                $seen = true;
-            }
-        }
-
-        foreach (array_reverse($orphans) as $profile) {
-            [$span, $scope] = $this->spans[$profile];
-            $this->spans->offsetUnset($profile);
-
-            $span->setStatus(StatusCode::STATUS_ERROR, 'Template rendering did not complete');
-            $span->end();
-            $scope->detach();
-        }
-    }
-
-    private function drainOrphans(bool $suppressScopeNotice): void
-    {
-        $profiles = [];
-        foreach ($this->spans as $profile) {
-            $profiles[] = $profile;
-        }
-
-        foreach (array_reverse($profiles) as $profile) {
-            [$span, $scope] = $this->spans[$profile];
-            $span->end();
-            if ($suppressScopeNotice) {
-                @$scope->detach();
-            } else {
-                $scope->detach();
-            }
-        }
-
-        $this->spans = new \SplObjectStorage();
+        $open->end();
     }
 
     private function isExcluded(string $templateName): bool

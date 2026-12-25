@@ -31,7 +31,15 @@ final class RouteTemplateResolver implements ResetInterface
     ) {
     }
 
+    /** Includes the application root, as http.route asks for, when the app is served below one. */
     public function resolve(Request $request): ?string
+    {
+        $template = $this->template($request);
+
+        return null === $template ? null : rawurldecode($request->getBasePath()).$template;
+    }
+
+    private function template(Request $request): ?string
     {
         $routeName = $request->attributes->get('_route');
         if (!\is_string($routeName) || '' === $routeName) {

@@ -33,6 +33,22 @@ trait HostExclusionTrait
         return $this->isOtlpEndpoint($url);
     }
 
+    /**
+     * @param list<string> $propagateTo hosts, or domains with a leading dot; none means every host
+     */
+    private static function isPropagatedTo(string $host, array $propagateTo): bool
+    {
+        $host = strtolower($host);
+        foreach ($propagateTo as $target) {
+            $target = strtolower($target);
+            if ($host === ltrim($target, '.') || (str_starts_with($target, '.') && str_ends_with($host, $target))) {
+                return true;
+            }
+        }
+
+        return [] === $propagateTo;
+    }
+
     private function isOtlpEndpoint(string $url): bool
     {
         if (!$this->otlpEndpointResolved) {

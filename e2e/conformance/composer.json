@@ -1,0 +1,44 @@
+{
+    "name": "traceway/opentelemetry-symfony-conformance",
+    "description": "Checks everything the bundle emits against the OpenTelemetry semantic conventions.",
+    "type": "project",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../../",
+            "options": {
+                "symlink": true
+            }
+        }
+    ],
+    "require": {
+        "php": ">=8.2",
+        "doctrine/dbal": "^4.0",
+        "guzzlehttp/guzzle": "^7.4 || ^8.0",
+        "nyholm/psr7": "^1.8",
+        "open-telemetry/exporter-otlp": "^1.3",
+        "symfony/cache": "^7.4 || ^8.0",
+        "symfony/framework-bundle": "^7.4 || ^8.0",
+        "symfony/http-client": "^7.4 || ^8.0",
+        "symfony/mailer": "^7.4 || ^8.0",
+        "symfony/messenger": "^7.4 || ^8.0",
+        "symfony/monolog-bundle": "^3.10 || ^4.0",
+        "traceway/opentelemetry-symfony": "@dev",
+        "twig/twig": "^3.0 || ^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Traceway\\OpenTelemetryBundle\\Conformance\\": "src/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "php-http/discovery": true,
+            "tbachert/spi": true
+        },
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

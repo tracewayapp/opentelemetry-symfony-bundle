@@ -20,12 +20,14 @@ class TraceableTagAwareCachePool extends TraceableCachePool implements TagAwareC
         CacheItemPoolInterface $pool,
         string $tracerName,
         string $poolName,
+        bool $onlyWithParent = false,
+        int $minDurationMs = 0,
     ) {
         if (!$pool instanceof TagAwareCacheInterface) {
             throw new \LogicException(\sprintf('Pool "%s" does not implement TagAwareCacheInterface.', $poolName));
         }
 
-        parent::__construct($pool, $tracerName, $poolName);
+        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs);
         $this->tagAwarePool = $pool;
     }
 

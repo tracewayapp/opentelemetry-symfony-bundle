@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 use Traceway\OpenTelemetryBundle\Metrics\TemporalityResolver;
 
@@ -20,7 +20,7 @@ use Traceway\OpenTelemetryBundle\Metrics\TemporalityResolver;
  * merely stop meaning anything. Which remedy applies depends on the runtime,
  * and the runtime cannot be read from a console command, so both are offered.
  */
-final class MetricsTemporalityCheck implements CheckInterface
+final class MetricsTemporalityCheck implements SdkEnvironmentCheckInterface
 {
     private const DELTA = 'delta';
 

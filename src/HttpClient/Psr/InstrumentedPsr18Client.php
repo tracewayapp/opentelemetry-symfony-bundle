@@ -20,6 +20,9 @@ final class InstrumentedPsr18Client implements ClientInterface, ResetInterface
 
     /**
      * @param string[] $excludedHosts
+     * @param string[] $capturedRequestHeaders
+     * @param string[] $capturedResponseHeaders
+     * @param string[] $propagateTo
      */
     public function __construct(
         private readonly ClientInterface $client,
@@ -27,8 +30,11 @@ final class InstrumentedPsr18Client implements ClientInterface, ResetInterface
         array $excludedHosts = [],
         ?RequestTracer $tracer = null,
         private readonly ?RequestMeter $meter = null,
+        array $capturedRequestHeaders = [],
+        array $capturedResponseHeaders = [],
+        array $propagateTo = [],
     ) {
-        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts);
+        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo);
     }
 
     public function sendRequest(RequestInterface $request): ResponseInterface

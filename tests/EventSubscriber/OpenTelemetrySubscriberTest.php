@@ -4,12 +4,22 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\EventSubscriber;
 
+use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Instrumentation\Configurator;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Trace\Sampler\AlwaysOffSampler;
+use OpenTelemetry\SDK\Trace\Sampler\ParentBased;
+use OpenTelemetry\SDK\Trace\SpanDataInterface;
+use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter;
+use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
+use OpenTelemetry\SDK\Trace\TracerProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
@@ -18,6 +28,7 @@ use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class OpenTelemetrySubscriberTest extends TestCase
@@ -776,5 +787,242 @@ final class OpenTelemetrySubscriberTest extends TestCase
         self::assertArrayNotHasKey('url.full', $attributes);
         self::assertStringNotContainsString('secret123', $attributes['url.query']);
         self::assertStringContainsString('page=2', $attributes['url.query']);
+    }
+
+    public function testSubRequestWithoutATracedMainRequestStartsNoTrace(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $this->subscriber->onRequest(new RequestEvent($kernel, Request::create('/_fragment'), HttpKernelInterface::SUB_REQUEST));
+
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testSubRequestThatThrewIsMarkedAsFailed(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $main = Request::create('/');
+        $fragment = Request::create('/_fragment');
+        $this->subscriber->onRequest(new RequestEvent($kernel, $main, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onRequest(new RequestEvent($kernel, $fragment, HttpKernelInterface::SUB_REQUEST));
+        $finish = new FinishRequestEvent($kernel, $fragment, HttpKernelInterface::SUB_REQUEST);
+        $this->subscriber->onFinishRequestDetachScope($finish);
+        $this->subscriber->onFinishRequestEndSpan($finish);
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
+        self::assertSame('_OTHER', $span->getAttributes()->get('error.type'));
+        $this->subscriber->reset();
+    }
+
+    public function testRenderedErrorPageIsNotAnErrorOfItsOwn(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $this->subscriber->onRequest(new RequestEvent($kernel, Request::create('/'), HttpKernelInterface::MAIN_REQUEST));
+        $errorPage = Request::create('/');
+        $errorPage->attributes->set('exception', new \RuntimeException('boom'));
+        $this->subscriber->onRequest(new RequestEvent($kernel, $errorPage, HttpKernelInterface::SUB_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $errorPage, HttpKernelInterface::SUB_REQUEST, new Response('', 500)));
+        $finish = new FinishRequestEvent($kernel, $errorPage, HttpKernelInterface::SUB_REQUEST);
+        $this->subscriber->onFinishRequestDetachScope($finish);
+        $this->subscriber->onFinishRequestEndSpan($finish);
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(StatusCode::STATUS_UNSET, $span->getStatus()->getCode());
+        self::assertSame(500, $span->getAttributes()->get('http.response.status_code'));
+        $this->subscriber->reset();
+    }
+
+    public function testPathAndRouteIncludeTheApplicationRoot(): void
+    {
+        $request = Request::create('/shop/index.php/items/5', 'GET', [], [], [], ['SCRIPT_FILENAME' => '/var/www/shop/index.php', 'SCRIPT_NAME' => '/shop/index.php']);
+        $request->attributes->set('_route', 'item');
+        $request->attributes->set('_route_params', ['id' => '5']);
+
+        $attributes = $this->serve($request, new Response())->getAttributes();
+
+        self::assertSame('/shop/index.php/items/5', $attributes->get('url.path'));
+        self::assertSame('/shop/items/{id}', $attributes->get('http.route'));
+    }
+
+    public function testStreamedCallbackRunsInsideTheRequestSpan(): void
+    {
+        $response = new StreamedResponse(static function (): void {
+            Globals::tracerProvider()->getTracer('app')->spanBuilder('chunk')->startSpan()->end();
+            usleep(20_000);
+        });
+
+        $span = $this->serve(Request::create('/export'), $response);
+
+        $chunk = $this->exporter->getSpans()[0];
+        self::assertSame('chunk', $chunk->getName());
+        self::assertSame($span->getSpanId(), $chunk->getParentSpanId());
+        self::assertGreaterThanOrEqual(20_000_000, $span->getEndEpochNanos() - $chunk->getStartEpochNanos());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testFailingStreamMarksTheRequest(): void
+    {
+        $response = new StreamedResponse(static fn () => throw new \RuntimeException('db gone'));
+
+        try {
+            $this->serve(Request::create('/export'), $response);
+            self::fail('the exception reaches the caller');
+        } catch (\RuntimeException) {
+        }
+        self::assertNull(Context::storage()->scope());
+
+        OpenSpan::closeAll();
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
+        self::assertSame(\RuntimeException::class, $span->getAttributes()->get('error.type'));
+    }
+
+    public function testRequestCutShortIsExportedAtShutdown(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $this->subscriber->onRequest(new RequestEvent($kernel, Request::create('/exit'), HttpKernelInterface::MAIN_REQUEST));
+
+        OpenSpan::closeAll();
+
+        self::assertCount(1, $this->exporter->getSpans(), 'exit() and a client that disconnects skip kernel.terminate');
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testWorkOfTerminateListenersIsNotPartOfTheRequest(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $terminate = new TerminateEvent($kernel, $request, new Response());
+        $this->subscriber->onTerminateStart($terminate);
+        usleep(50_000);
+        $this->subscriber->onTerminate($terminate);
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertLessThan(50_000_000, $span->getEndEpochNanos() - $span->getStartEpochNanos());
+    }
+
+    public function testConfiguredHeadersAreCapturedAndCredentialsRedacted(): void
+    {
+        $this->subscriber = new OpenTelemetrySubscriber(capturedRequestHeaders: ['X-Tenant', 'Authorization', 'X-Missing'], capturedResponseHeaders: ['X-Cache']);
+        $request = Request::create('/');
+        $request->headers->set('X-Tenant', ['a', 'b']);
+        $request->headers->set('Authorization', 'Bearer secret');
+
+        $attributes = $this->serve($request, new Response('', 200, ['X-Cache' => 'HIT', 'X-Other' => '1']))->getAttributes()->toArray();
+
+        self::assertSame(['a', 'b'], $attributes['http.request.header.x-tenant']);
+        self::assertSame(['REDACTED'], $attributes['http.request.header.authorization']);
+        self::assertSame(['HIT'], $attributes['http.response.header.x-cache']);
+        self::assertArrayNotHasKey('http.request.header.x-missing', $attributes);
+        self::assertArrayNotHasKey('http.response.header.x-other', $attributes);
+    }
+
+    private function serve(Request $request, Response $response): SpanDataInterface
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onRoute(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
+        $finish = new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST);
+        $this->subscriber->onFinishRequestDetachScope($finish);
+        $this->subscriber->onFinishRequestEndSpan($finish);
+        $response->sendContent();
+        $terminate = new TerminateEvent($kernel, $request, $response);
+        $this->subscriber->onTerminateStart($terminate);
+        $this->subscriber->onTerminate($terminate);
+
+        $spans = $this->exporter->getSpans();
+
+        return $spans[\count($spans) - 1];
+    }
+
+    public function testClientIpIsLeftOutOfThePeerAddressToo(): void
+    {
+        $this->subscriber = new OpenTelemetrySubscriber(recordClientIp: false);
+        $request = Request::create('/', server: ['REMOTE_ADDR' => '203.0.113.7', 'REMOTE_PORT' => '5000', 'SERVER_PROTOCOL' => 'HTTP/1.37']);
+
+        $attributes = $this->serve($request, new Response())->getAttributes()->toArray();
+        self::assertStringNotContainsString('203.0.113.7', json_encode($attributes, \JSON_THROW_ON_ERROR));
+        self::assertArrayNotHasKey('network.protocol.version', $attributes, 'a version the client made up');
+    }
+
+    public function testAnErrorAfterTheResponseWasSentLeavesItsStatusCodeAlone(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
+        $finish = new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST);
+        $this->subscriber->onFinishRequestDetachScope($finish);
+        $this->subscriber->onFinishRequestEndSpan($finish);
+        $this->subscriber->onTerminateStart(new TerminateEvent($kernel, $request, new Response()));
+
+        $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new \RuntimeException('SMTP down')));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response(status: 500)));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response(status: 500)));
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(200, $span->getAttributes()->get('http.response.status_code'));
+        self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
+        self::assertSame(\RuntimeException::class, $span->getAttributes()->get('error.type'));
+    }
+
+    public function testAMainRequestFreedWithoutTerminateIsExported(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, new Response()));
+        $finish = new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST);
+        $this->subscriber->onFinishRequestDetachScope($finish);
+        $this->subscriber->onFinishRequestEndSpan($finish);
+        self::assertCount(0, $this->exporter->getSpans());
+
+        unset($request, $finish);
+        self::assertCount(1, $this->exporter->getSpans());
+    }
+
+    public function testAStreamThatFailsRecordsItsExceptionOnce(): void
+    {
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $failure = new \RuntimeException('client gone');
+        $response = new StreamedResponse(static fn () => throw $failure);
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
+        $this->subscriber->onFinishRequestDetachScope(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+
+        try {
+            $response->sendContent();
+            self::fail('The exception goes on.');
+        } catch (\RuntimeException) {
+        }
+
+        $this->subscriber->onException(new ExceptionEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $failure));
+        $this->subscriber->onTerminate(new TerminateEvent($kernel, $request, new Response(status: 500)));
+
+        self::assertCount(1, $this->exporter->getSpans()[0]->getEvents());
+    }
+
+    public function testAStreamOfAnUnsampledRequestStartsNoTracesOfItsOwn(): void
+    {
+        $exporter = new InMemoryExporter();
+        Globals::reset();
+        $dropRoots = new ParentBased(new AlwaysOffSampler());
+        Globals::registerInitializer(static fn (Configurator $configurator) => $configurator->withTracerProvider(new TracerProvider(new SimpleSpanProcessor($exporter), $dropRoots)));
+        $subscriber = new OpenTelemetrySubscriber();
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/');
+        $isInTrace = null;
+        $response = new StreamedResponse(static function () use (&$isInTrace): void {
+            $isInTrace = Span::getCurrent()->getContext()->isValid();
+        });
+        $subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
+        $subscriber->onFinishRequestDetachScope(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $response->sendContent();
+
+        self::assertTrue($isInTrace, 'spans of the callback follow the decision made for the request');
     }
 }

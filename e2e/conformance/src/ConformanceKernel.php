@@ -1,0 +1,92 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Traceway\OpenTelemetryBundle\Conformance;
+
+use Doctrine\DBAL\Connection;
+use GuzzleHttp\Client;
+use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
+use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Bundle\MonologBundle\MonologBundle;
+use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\HttpKernel\Kernel;
+use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
+use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Twig\Environment;
+use Twig\Loader\ArrayLoader;
+
+use function Symfony\Component\DependencyInjection\Loader\Configurator\inline_service;
+use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
+
+final class ConformanceKernel extends Kernel
+{
+    use MicroKernelTrait;
+
+    public const UPSTREAM = '127.0.0.1:28431';
+
+    public function registerBundles(): iterable
+    {
+        return [new FrameworkBundle(), new MonologBundle(), new OpenTelemetryBundle()];
+    }
+
+    public function getProjectDir(): string
+    {
+        return \dirname(__DIR__);
+    }
+
+    private function configureContainer(ContainerConfigurator $container): void
+    {
+        $container->extension('framework', [
+            'secret' => 'conformance',
+            'http_method_override' => false,
+            'handle_all_throwables' => true,
+            'php_errors' => ['log' => false],
+            'http_client' => true,
+            'mailer' => ['dsn' => 'null://null', 'message_bus' => false],
+            'messenger' => ['transports' => ['async' => 'in-memory://'], 'routing' => [Order::class => 'async']],
+        ]);
+        $container->extension('monolog', ['handlers' => ['none' => ['type' => 'null']]]);
+        $container->extension('open_telemetry', [
+            'traces' => ['kernel' => true, 'doctrine' => ['record_statements' => 'sanitized'], 'captured_request_headers' => ['X-Tenant']],
+            'metrics' => ['enabled' => true, 'messenger' => true, 'doctrine' => true, 'http_server' => true, 'http_client' => true, 'mailer' => true],
+            'logs' => ['export' => ['enabled' => true, 'level' => 'error']],
+        ]);
+
+        $services = $container->services();
+        $services->set(OrderHandler::class)->tag('messenger.message_handler');
+        $services->set(ImportCommand::class)->tag('console.command');
+        $services->set(Client::class);
+        $services->set(Connection::class)
+            ->factory([DatabaseFactory::class, 'create'])
+            ->args([service('open_telemetry.doctrine.tracing_middleware'), service('open_telemetry.doctrine.metrics_middleware')]);
+        $services->set(Environment::class)
+            ->args([inline_service(ArrayLoader::class)->args([['page' => '{% include "part" %}', 'part' => 'part']])])
+            ->call('addExtension', [service('open_telemetry.twig.extension')]);
+        $services->set(ShopController::class)
+            ->args([
+                'http://'.self::UPSTREAM,
+                service('http_client'),
+                service(Client::class),
+                service('cache.app.taggable'),
+                service(Connection::class),
+                service(Environment::class),
+                service('messenger.default_bus'),
+                service('mailer.mailer'),
+                service('logger'),
+                service('open_telemetry.tracing'),
+            ])
+            ->tag('controller.service_arguments')
+            ->public();
+        foreach (['messenger.transport.async', 'messenger.default_bus', 'event_dispatcher'] as $id) {
+            $services->alias('conformance.'.$id, $id)->public();
+        }
+    }
+
+    private function configureRoutes(RoutingConfigurator $routes): void
+    {
+        $routes->add('checkout', '/checkout/{id}')->controller([ShopController::class, 'checkout']);
+        $routes->add('fail', '/fail')->controller([ShopController::class, 'fail']);
+        $routes->add('stream', '/stream')->controller([ShopController::class, 'stream']);
+    }
+}

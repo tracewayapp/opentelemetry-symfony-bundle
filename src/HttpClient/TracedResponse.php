@@ -14,8 +14,9 @@ use OpenTelemetry\SemConv\Attributes\UrlAttributes;
 use OpenTelemetry\SemConv\Incubating\Attributes\HttpIncubatingAttributes;
 use Symfony\Component\HttpClient\Response\StreamableInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlParts;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
@@ -31,10 +32,14 @@ final class TracedResponse implements ResponseInterface, StreamableInterface
 {
     private bool $spanEnded = false;
 
+    /**
+     * @param list<string> $capturedHeaders
+     */
     public function __construct(
         private readonly ResponseInterface $response,
         private readonly SpanInterface $span,
         private readonly bool $hasServerAddress = true,
+        private readonly array $capturedHeaders = [],
     ) {
     }
 
@@ -108,14 +113,13 @@ final class TracedResponse implements ResponseInterface, StreamableInterface
     public function cancel(): void
     {
         if (!$this->spanEnded) {
-            // If headers already arrived, a status was received and semconv requires it.
+            // Semconv: a cancellation is no error. If headers already arrived, a status was received and is required.
             $received = $this->receivedStatusCode();
             if (null !== $received) {
-                $this->span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $received);
+                $this->finalizeSpan($received);
+            } else {
+                $this->endSpan();
             }
-
-            $this->span->setAttribute(ErrorAttributes::ERROR_TYPE, 'cancelled');
-            $this->endSpan();
         }
 
         $this->response->cancel();
@@ -178,18 +182,21 @@ final class TracedResponse implements ResponseInterface, StreamableInterface
             return;
         }
 
+        // Symfony waits here for a response nobody read, and throws when it failed; after that the outcome is known.
         try {
-            $statusCode = $this->response->getInfo('http_code');
-            if (\is_int($statusCode) && $statusCode > 0) {
-                $this->finalizeSpan($statusCode);
+            UnreadResponse::settle($this->response);
+        } catch (\Throwable $e) {
+            $this->finalizeSpanWithError($e);
 
-                return;
-            }
-        } catch (\Throwable) {
-            // Destructor must not throw.
+            throw $e;
         }
 
-        $this->endSpan();
+        $received = $this->receivedStatusCode();
+        if (null !== $received) {
+            $this->finalizeSpan($received);
+        } else {
+            $this->endSpan();
+        }
     }
 
     private function safeFinalize(): void
@@ -223,6 +230,7 @@ final class TracedResponse implements ResponseInterface, StreamableInterface
         }
 
         $this->enrichFromTransportInfo();
+        $this->captureHeaders();
         $this->span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $statusCode);
 
         if ($statusCode >= 400) {
@@ -245,12 +253,40 @@ final class TracedResponse implements ResponseInterface, StreamableInterface
         $received = $this->receivedStatusCode();
         if (null !== $received) {
             $this->span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $received);
+            $this->captureHeaders();
         }
 
-        $this->span->recordException($e);
-        $this->span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
-        $this->span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+        SpanFailure::record($this->span, $e);
         $this->endSpan();
+    }
+
+    /** From the transport info, since getHeaders() waits for the end of a redirect. */
+    private function captureHeaders(): void
+    {
+        if ([] === $this->capturedHeaders) {
+            return;
+        }
+
+        try {
+            $lines = $this->response->getInfo('response_headers');
+        } catch (\Throwable) {
+            return;
+        }
+
+        $headers = [];
+        foreach (\is_array($lines) ? $lines : [] as $line) {
+            if (!\is_string($line)) {
+                continue;
+            }
+            if (str_starts_with($line, 'HTTP/')) {
+                $headers = [];
+            } elseif (str_contains($line, ':')) {
+                [$name, $value] = explode(':', $line, 2);
+                $headers[strtolower($name)][] = trim($value);
+            }
+        }
+
+        $this->span->setAttributes(CapturedHeaders::attributes(CapturedHeaders::RESPONSE, $this->capturedHeaders, static fn (string $name): array => CapturedHeaders::fromArray($headers, $name)));
     }
 
     private function receivedStatusCode(): ?int

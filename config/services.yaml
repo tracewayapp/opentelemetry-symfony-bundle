@@ -39,6 +39,12 @@ services:
             - { name: kernel.reset, method: reset }
     Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber: '@open_telemetry.http_server.subscriber'
 
+    open_telemetry.traces.flush_subscriber:
+        class: Traceway\OpenTelemetryBundle\EventSubscriber\OtelTracesFlushSubscriber
+        tags:
+            - { name: kernel.event_subscriber }
+    Traceway\OpenTelemetryBundle\EventSubscriber\OtelTracesFlushSubscriber: '@open_telemetry.traces.flush_subscriber'
+
     open_telemetry.console.subscriber:
         class: Traceway\OpenTelemetryBundle\EventSubscriber\ConsoleSubscriber
         tags:

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Functional;
 
+use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\HttpKernel\Kernel;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\TenantSpanProcessor;
 
 final class OpenTelemetryTestKernel extends Kernel
 {
@@ -80,6 +82,8 @@ final class OpenTelemetryTestKernel extends Kernel
             ], $frameworkConfig));
 
             $container->setDefinition(NoopMessengerMiddleware::class, new Definition(NoopMessengerMiddleware::class));
+            $container->register(TenantSpanProcessor::class, TenantSpanProcessor::class);
+            $container->register(AlwaysOnSampler::class, AlwaysOnSampler::class);
 
             if ([] !== $otelConfig) {
                 $container->loadFromExtension('open_telemetry', $otelConfig);

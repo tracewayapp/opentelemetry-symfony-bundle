@@ -171,7 +171,7 @@ final class MeteredResponseTest extends TestCase
         self::assertArrayHasKey('error.type', $attr);
     }
 
-    public function testCancelRecordsDurationWithCancelledErrorType(): void
+    public function testCancelRecordsDurationWithoutAnError(): void
     {
         $response = $this->wrap(new MockResponse('ok', ['http_code' => 200]));
 
@@ -180,7 +180,7 @@ final class MeteredResponseTest extends TestCase
         $metrics = $this->collectMetrics();
         self::assertArrayHasKey('http.client.request.duration', $metrics);
         $attr = [...$metrics['http.client.request.duration']->data->dataPoints][0]->attributes->toArray();
-        self::assertSame('cancelled', $attr['error.type']);
+        self::assertArrayNotHasKey('error.type', $attr);
 
         // A second touch must not double-record.
         $response->cancel();
@@ -218,14 +218,13 @@ final class MeteredResponseTest extends TestCase
         self::assertSame(1, $points[0]->count);
     }
 
-    public function testDestructorSkipsNeverStartedResponse(): void
+    public function testDestructorRecordsTheUnreadResponse(): void
     {
         $response = $this->wrap(new MockResponse('ok', ['http_code' => 200]));
         unset($response);
 
-        // The destructor must not force a blocking network wait: a response
-        // whose status was never received is dropped from metrics instead.
-        self::assertArrayNotHasKey('http.client.request.duration', $this->collectMetrics());
+        $points = [...$this->collectMetrics()['http.client.request.duration']->data->dataPoints];
+        self::assertSame(200, $points[0]->attributes->get('http.response.status_code'), 'Symfony waits for it in its own destructor');
     }
 
     public function testDestructorFinalisesReceivedResponse(): void

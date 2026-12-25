@@ -12,4 +12,6 @@ parameters:
             - src/Doctrine/Middleware/TraceableStatementDbal3.php
             - src/Doctrine/Middleware/MeteredConnectionDbal3.php
             - src/Doctrine/Middleware/MeteredStatementDbal3.php
+            # Implements an interface of Symfony 8.2; only registered when it exists.
+            - src/Messenger/TraceContextHeaderMapper.php
     tmpDir: /tmp/phpstan

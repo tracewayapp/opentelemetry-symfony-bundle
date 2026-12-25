@@ -120,6 +120,7 @@ final class MeteredTransports implements TransportInterface, ResetInterface
     {
         return [
             'messaging.system' => 'symfony_mailer',
+            'messaging.system.name' => 'symfony_mailer',
             'messaging.operation.name' => 'send',
             'messaging.operation.type' => 'send',
         ];

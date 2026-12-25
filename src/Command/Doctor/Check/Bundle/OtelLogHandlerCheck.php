@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Bundle;
 
 use OpenTelemetry\API\Logs\NoopLoggerProvider;
+use OpenTelemetry\SDK\Logs\NoopLoggerProvider as SdkNoopLoggerProvider;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
@@ -48,7 +49,8 @@ final class OtelLogHandlerCheck implements CheckInterface
         }
 
         $provider = $context->globals->loggerProvider();
-        if ($provider instanceof NoopLoggerProvider) {
+        // The SDK has a Noop provider of its own, which it uses when OTEL_LOGS_EXPORTER is none.
+        if ($provider instanceof NoopLoggerProvider || $provider instanceof SdkNoopLoggerProvider) {
             return CheckResult::warning(
                 $this->name(),
                 'logs.export.enabled is true but Globals::loggerProvider() returns Noop — logs are dropped',

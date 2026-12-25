@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Doctrine\Metrics;
 
-use Doctrine\DBAL\Driver\Exception as DriverException;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Metrics\HistogramInterface;
 use OpenTelemetry\API\Metrics\MeterInterface;
-use Traceway\OpenTelemetryBundle\Doctrine\Middleware\SqlOperationExtractor;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBuilder;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\SqlSummary;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -45,24 +45,27 @@ final class DbMetricRecorder
         try {
             $attributes = $this->baseAttributes();
 
-            $operation = SqlOperationExtractor::extract($sql);
-            if ('UNKNOWN' !== $operation) {
-                $attributes['db.operation.name'] = $operation;
+            $summary = SqlSummary::of($sql, $this->dbSystem);
+            if (null !== $summary->operation) {
+                $attributes['db.operation.name'] = $summary->operation;
             }
 
-            $target = SqlOperationExtractor::extractTarget($sql);
-            if (null !== $target) {
-                $attributes['db.collection.name'] = $target;
+            if (null !== $summary->collection) {
+                $attributes['db.collection.name'] = $summary->collection;
             }
 
-            $attributes['db.query.summary'] = SqlOperationExtractor::spanName($operation, $target, $this->dbName, $this->dbSystem);
+            if (null !== $summary->storedProcedure) {
+                $attributes['db.stored_procedure.name'] = $summary->storedProcedure;
+            }
+
+            $attributes['db.query.summary'] = $summary->name($this->dbName, $this->dbSystem);
 
             if (null !== $exception) {
                 $attributes['error.type'] = ErrorTypeResolver::resolve($exception);
 
-                $sqlState = $exception instanceof DriverException ? $exception->getSQLState() : null;
-                if (null !== $sqlState && '' !== $sqlState) {
-                    $attributes['db.response.status_code'] = $sqlState;
+                $statusCode = DbSpanBuilder::responseStatusCode($exception, $this->dbSystem);
+                if (null !== $statusCode) {
+                    $attributes['db.response.status_code'] = $statusCode;
                 }
             }
 

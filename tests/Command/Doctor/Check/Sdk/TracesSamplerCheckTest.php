@@ -57,4 +57,11 @@ final class TracesSamplerCheckTest extends TestCase
         self::assertSame(Status::Error, $result->status);
         self::assertStringContainsString('magic_8_ball', $result->message);
     }
+
+    public function testSamplersThePhpSdkDoesNotHaveAreErrors(): void
+    {
+        foreach (['xray', 'jaeger_remote'] as $sampler) {
+            self::assertSame(Status::Error, (new TracesSamplerCheck())->run(CheckTestHelper::context(['OTEL_TRACES_SAMPLER' => $sampler]))->status);
+        }
+    }
 }

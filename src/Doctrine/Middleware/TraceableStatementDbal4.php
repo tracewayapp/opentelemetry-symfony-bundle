@@ -10,25 +10,16 @@ use Doctrine\DBAL\Driver\Statement;
 
 final class TraceableStatementDbal4 extends AbstractStatementMiddleware
 {
-    use TraceableDbalTrait;
-
     public function __construct(
         Statement $statement,
-        private readonly string $tracerName,
-        private readonly bool $recordStatements,
-        private readonly string $dbSystem,
-        private readonly ?string $dbName,
-        private readonly ?string $serverAddress,
-        private readonly ?int $serverPort,
+        private readonly StatementTracer $tracer,
         private readonly string $sql,
-        private readonly bool $onlyWithParent = false,
-        private readonly ?DbSpanBudget $spanBudget = null,
     ) {
         parent::__construct($statement);
     }
 
     public function execute(): Result
     {
-        return $this->traced($this->sql, fn (): Result => parent::execute());
+        return $this->tracer->statement($this->sql, fn (): Result => parent::execute());
     }
 }

@@ -13,6 +13,8 @@ use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbTracingOptions;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\StatementTracer;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
@@ -42,15 +44,7 @@ final class TraceableConnectionDbal3Test extends TestCase
         $this->inner = $this->createStub(Connection::class);
 
         /* @phpstan-ignore-next-line */
-        $this->connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal3(
-            $this->inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-        );
+        $this->connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal3($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app_db', 'localhost', 3306));
     }
 
     protected function tearDown(): void
@@ -274,15 +268,6 @@ final class TraceableConnectionDbal3Test extends TestCase
     private function connectionWithParentGate(): \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal3
     {
         /* @phpstan-ignore-next-line */
-        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal3(
-            $this->inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-            true,
-        );
+        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal3($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', false, onlyWithParent: true), 'mysql', 'app_db', 'localhost', 3306));
     }
 }

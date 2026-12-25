@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Cache;
 
+use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Globals;
-use OpenTelemetry\API\Trace\SpanInterface;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\API\Trace\TracerInterface;
+use OpenTelemetry\Context\Context;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
@@ -17,8 +18,11 @@ use Symfony\Component\Cache\PruneableInterface;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
+use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Decorates a Symfony cache pool to create INTERNAL spans for cache operations.
@@ -39,6 +43,8 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         CacheItemPoolInterface $pool,
         protected readonly string $tracerName,
         protected readonly string $poolName,
+        private readonly bool $onlyWithParent = false,
+        private readonly int $minDurationMs = 0,
     ) {
         $this->pool = $pool;
     }
@@ -64,11 +70,14 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         };
         $pool = $this->pool;
 
-        return $this->traced('cache.get', ['cache.key' => $key], static function (SpanInterface $span) use ($pool, $key, $wrappedCallback, $beta, &$metadata, &$hit): mixed {
-            $result = $pool->get($key, $wrappedCallback, $beta, $metadata);
-            $span->setAttribute('cache.hit', $hit);
+        return $this->traced('cache.get', ['cache.key' => $key], static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
+            return $pool->get($key, $wrappedCallback, $beta, $metadata);
+        }, static function () use (&$hit): array {
+            if (null !== $totals = MainSpanTotals::current()) {
+                $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
+            }
 
-            return $result;
+            return ['cache.hit' => $hit];
         });
     }
 
@@ -154,49 +163,69 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         return $this->pool instanceof PruneableInterface ? $this->pool->prune() : false;
     }
 
-    public function reset(): void
+    /** Symfony 8.2 passes true at shutdown, for the pool to close its connection. */
+    public function reset(/* bool $shutdown = false */): void
     {
         $this->tracer = null;
 
         if ($this->pool instanceof ResetInterface) {
-            $this->pool->reset();
+            $this->pool->reset(...\func_get_args());
         }
     }
 
     /**
      * @template T
      *
-     * @param non-empty-string               $spanName
-     * @param array<non-empty-string, mixed> $attributes
-     * @param \Closure(SpanInterface): T     $op
+     * @param non-empty-string                                  $spanName
+     * @param array<non-empty-string, mixed>                    $attributes
+     * @param \Closure(): T                                     $op
+     * @param (\Closure(): array<non-empty-string, mixed>)|null $outcome    what is known once the operation succeeded
      *
      * @return T
      */
-    protected function traced(string $spanName, array $attributes, \Closure $op): mixed
+    protected function traced(string $spanName, array $attributes, \Closure $op, ?\Closure $outcome = null): mixed
     {
-        $span = $this->getTracer()
-            ->spanBuilder($spanName)
-            ->setSpanKind(SpanKind::KIND_INTERNAL)
-            ->setAttribute('cache.pool', $this->poolName)
-            ->setAttributes($attributes)
-            ->startSpan();
+        $start = Clock::getDefault()->now();
+        $failure = null;
 
         try {
-            return $op($span);
+            $result = $op();
+            $attributes += null === $outcome ? [] : $outcome();
+
+            return $result;
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setAttribute('error.type', ErrorTypeResolver::resolve($e));
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            $failure = $e;
 
             throw $e;
         } finally {
-            $span->end();
+            $end = Clock::getDefault()->now();
+            if (null !== $failure || $end - $start >= $this->minDurationMs * 1_000_000) {
+                $span = $this->getTracer()
+                    ->spanBuilder($spanName)
+                    ->setSpanKind(SpanKind::KIND_INTERNAL)
+                    ->setStartTimestamp($start)
+                    ->setAttribute('cache.pool', $this->poolName)
+                    ->setAttributes($attributes)
+                    ->startSpan();
+                if (null !== $failure) {
+                    SpanFailure::record($span, $failure);
+                }
+                $span->end($end);
+            }
         }
     }
 
     protected function isEnabled(): bool
     {
-        return $this->getTracer()->isEnabled();
+        if (!$this->getTracer()->isEnabled()) {
+            return false;
+        }
+
+        $context = Context::getCurrent();
+        $parent = Span::fromContext($context);
+
+        return !SampledOut::is($parent)
+            && (!$this->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)));
     }
 
     protected function getTracer(): TracerInterface

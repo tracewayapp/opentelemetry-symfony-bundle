@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class OtlpEndpointConfiguredCheck implements CheckInterface
+final class OtlpEndpointConfiguredCheck implements SdkEnvironmentCheckInterface
 {
     public function name(): string
     {
@@ -55,10 +55,9 @@ final class OtlpEndpointConfiguredCheck implements CheckInterface
             );
         }
 
-        return CheckResult::error(
+        return CheckResult::info(
             $this->name(),
-            'OTLP exporter selected but no endpoint configured',
-            'Set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://localhost:4318 for http/protobuf, http://localhost:4317 for grpc) or the signal-specific OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.',
+            'OTEL_EXPORTER_OTLP_ENDPOINT unset (the SDK defaults to http://localhost:4318, or port 4317 for grpc)',
         );
     }
 }

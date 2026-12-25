@@ -949,4 +949,31 @@ final class OtelLogHandlerTest extends TestCase
         $handler->handle($record);
         self::assertCount(2, $this->logExporter->getStorage());
     }
+
+    public function testUrlsAreRedactedWhereverTheRecordQuotesThem(): void
+    {
+        $url = 'https://user:hunter2@example.com/?X-Amz-Signature=S3cr3t';
+        (new OtelLogHandler())->handle(new LogRecord(new \DateTimeImmutable(), 'app', Level::Error, 'Failed: '.$url, ['request_uri' => $url, 'nested' => ['urls' => [$url]], 'exception' => new \RuntimeException($url)]));
+
+        $record = $this->logExporter->getStorage()[0];
+        $exported = json_encode([$record->getBody(), $record->getAttributes()->toArray()], \JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('hunter2', $exported);
+        self::assertStringNotContainsString('S3cr3t', $exported);
+        self::assertStringContainsString('REDACTED', (string) $record->getAttributes()->get('monolog.context.request_uri'));
+    }
+
+    public function testPlaceholdersAreFilledInAndABrokenContextDoesNotReachTheApplication(): void
+    {
+        $handler = new OtelLogHandler();
+        $handler->handle(new LogRecord(new \DateTimeImmutable(), 'app', Level::Info, 'Hello {name}', ['name' => 'Ada']));
+        $broken = new class {
+            public function __toString(): string
+            {
+                throw new \DomainException('no string');
+            }
+        };
+        $handler->handle(new LogRecord(new \DateTimeImmutable(), 'app', Level::Info, 'Hello {name}', ['name' => $broken]));
+
+        self::assertSame('Hello Ada', $this->logExporter->getStorage()[0]->getBody());
+    }
 }

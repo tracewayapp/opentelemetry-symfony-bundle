@@ -21,7 +21,7 @@ final class TracesExporterCheckTest extends TestCase
 
     public function testRecognizesKnownExporters(): void
     {
-        foreach (['otlp', 'zipkin', 'console', 'memory'] as $exporter) {
+        foreach (['otlp', 'console', 'memory'] as $exporter) {
             $result = (new TracesExporterCheck())->run(CheckTestHelper::context([
                 'OTEL_TRACES_EXPORTER' => $exporter,
             ]));
@@ -48,5 +48,17 @@ final class TracesExporterCheckTest extends TestCase
         self::assertSame(Status::Error, $result->status);
         self::assertStringContainsString('sumologic', $result->message);
         self::assertNotNull($result->remediation);
+    }
+
+    public function testExporterWithoutItsPackageIsAnError(): void
+    {
+        if (class_exists('OpenTelemetry\\Contrib\\Zipkin\\SpanExporterFactory')) {
+            self::markTestSkipped('open-telemetry/exporter-zipkin is installed.');
+        }
+
+        $result = (new TracesExporterCheck())->run(CheckTestHelper::context(['OTEL_TRACES_EXPORTER' => 'zipkin']));
+
+        self::assertSame(Status::Error, $result->status);
+        self::assertStringContainsString('composer require open-telemetry/exporter-zipkin', (string) $result->remediation);
     }
 }

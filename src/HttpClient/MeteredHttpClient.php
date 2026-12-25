@@ -75,7 +75,7 @@ final class MeteredHttpClient implements HttpClientInterface, ResetInterface
      */
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
-        if ($this->inFlight || $this->isExcluded($url) || true === Context::getCurrent()->get(RequestMeter::inFlightKey())) {
+        if ($this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestMeter::inFlightKey())) {
             return $this->client->request($method, $url, $options);
         }
 
@@ -130,7 +130,7 @@ final class MeteredHttpClient implements HttpClientInterface, ResetInterface
                 $metered = $meteredMap[$response];
                 if ($metered instanceof MeteredResponse) {
                     try {
-                        if ($chunk->isLast()) {
+                        if (StreamedChunk::isLast($chunk)) {
                             $metered->finalizeFromStream();
                         }
                     } catch (\Throwable $e) {
@@ -220,7 +220,11 @@ final class MeteredHttpClient implements HttpClientInterface, ResetInterface
     public function recordCancellation(int|float $start, array $attributes, ?int $requestBodySize = null): void
     {
         try {
-            $attributes[ErrorAttributes::ERROR_TYPE] = 'cancelled';
+            // Semconv: a cancellation is no error, but a 4xx or 5xx received before it is.
+            $received = $attributes[HttpAttributes::HTTP_RESPONSE_STATUS_CODE] ?? 0;
+            if ($received >= 400) {
+                $attributes[ErrorAttributes::ERROR_TYPE] = (string) $received;
+            }
             ksort($attributes);
 
             $this->recordDuration($start, $attributes, $requestBodySize);

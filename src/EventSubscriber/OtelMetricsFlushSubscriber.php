@@ -51,7 +51,8 @@ final class OtelMetricsFlushSubscriber implements EventSubscriberInterface
         }
 
         if (class_exists(WorkerRunningEvent::class)) {
-            $events[WorkerRunningEvent::class] = ['flush', -1024];
+            // Ahead of Symfony's PostgreSQL listener, which waits up to a minute for the next message.
+            $events[WorkerRunningEvent::class] = ['flush', 64];
         }
 
         return $events;

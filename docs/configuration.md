@@ -8,20 +8,31 @@ open_telemetry:
         enabled: true
         tracer_name: 'opentelemetry-symfony'
 
-        excluded_paths: [/health, /_profiler, /_wdt]
+        excluded_paths: []                    # e.g. [/health, /_profiler, /_wdt]
         record_client_ip: true                # disable for GDPR
-        error_status_threshold: 500           # 400-599
+        record_user_id: false                 # true = user.id on the request span (requires symfony/security-bundle; often an e-mail address)
+        captured_request_headers: []          # e.g. [X-Tenant]: recorded as http.request.header.x-tenant; credentials only as "REDACTED"
+        captured_response_headers: []         # e.g. [X-Cache]: recorded as http.response.header.x-cache
+        redacted_query_parameters: []         # e.g. [token]: value becomes "REDACTED" in url.full and url.query, on top of signatures and credentials
+        trace_url: ~                          # e.g. 'https://traces.example.com/trace/{traceId}': see "Links to the trace" below
+        span_processors: []                   # ids of your own SpanProcessorInterface services, see "Your own processors and sampler" below
+        sampler: ~                            # id of your own SamplerInterface service, instead of OTEL_TRACES_SAMPLER
+        error_status_threshold: 500           # 500-599; 4xx is never an error on a server span
         record_exception_min_status: 0        # e.g. 500 = skip recordException() for HTTP exceptions below 500 (404 bot probes); 0 = record all
 
         console:
             enabled: true
-            excluded_commands: [cache:clear, assets:install]   # always merged with the long-running defaults below
+            excluded_commands: []             # e.g. [cache:clear, assets:install]; always merged with the long-running defaults below
+            record_arguments: false           # true = values of arguments and options in process.command_args, passwords included
             trace_long_running_commands: false                 # true = also trace messenger:consume(-messages)
 
         http_client:
             enabled: true
             excluded_hosts: []                # OTLP endpoint is auto-excluded; applies to Symfony HttpClient, PSR-18 and Guzzle
             excluded_services: []             # service ids left undecorated across Symfony HttpClient, PSR-18 and Guzzle
+            captured_request_headers: []      # as above, on CLIENT spans; headers set through default options are not seen
+            captured_response_headers: []
+            propagate_to: []                  # e.g. [partner.com, .example.com]: only these hosts receive traceparent and baggage; empty = every host
             psr18: true                       # decorate PSR-18 clients that implement only ClientInterface
             guzzle: true                      # traced handler stack for GuzzleHttp\Client services without their own handler
 
@@ -40,21 +51,33 @@ open_telemetry:
 
         doctrine:
             enabled: true
-            record_statements: false          # true = record SQL as db.query.text (off by default per DB semconv)
+            record_statements: false          # sanitized = SQL as db.query.text with literals masked; true = SQL as it was sent
             only_with_parent: true            # false = emit DB spans even without an active parent span (pre-3.4.1 behavior, incl. messenger transport poll noise)
                                               # a long-running command's own span does not count as a parent, so worker poll queries stay suppressed
+            min_duration_ms: 0                # e.g. 5 = only statements this slow, and failed ones, get a span; all are counted on the request span
+            propagate_context: false          # true = trace context as a comment in every statement, see "Naming the trace in the database" below
             max_spans_per_trace: 0            # e.g. 200 = after 200 DB spans in one trace further statements run untraced and the parent span gets traceway.db.spans_dropped
 
         cache:
             enabled: true
-            excluded_pools: [cache.system, cache.validator, cache.serializer]
+            excluded_pools: []                # e.g. [cache.system, cache.validator, cache.serializer]
+            only_with_parent: true            # false = also outside a request, command or message, incl. a worker polling its schedule
+            min_duration_ms: 0                # e.g. 5 = only operations this slow, and failed ones, get a span; hits and misses are counted on the request span
 
         propagator: w3c                       # w3c (default) | xray | w3c+xray — see [AWS X-Ray](aws-xray.md)
         id_generator: default                 # default | xray — see [AWS X-Ray](aws-xray.md)
 
         twig:
             enabled: true
-            excluded_templates: ['@WebProfiler/', '@Debug/']
+            excluded_templates: []            # e.g. ['@WebProfiler/', '@Debug/']
+
+        ai:                                   # Symfony AI, requires symfony/ai-bundle 1.0
+            enabled: true
+            record_content: false             # true = prompts, answers, tool arguments and results; nothing in them is redacted
+            max_content_length: 4096          # bytes per recorded text
+
+        flush:
+            enabled: true                     # export after each request, command and idle worker loop
 
         kernel:
             enabled: false                    # true = a span per kernel event and one for the controller, see "Kernel tracing" below
@@ -87,6 +110,9 @@ open_telemetry:
         mailer:
             enabled: false
 
+        ai:
+            enabled: false                    # gen_ai.* token counts and durations, requires symfony/ai-bundle 1.0
+
     logs:
         correlation:
             enabled: true                     # inject trace_id/span_id into log records
@@ -100,9 +126,13 @@ open_telemetry:
             excluded_channels: []             # e.g. [deprecation, php] drops whole Monolog channels before export
     sdk:
         enabled: false                        # Implicitly true when any other sdk.* key is set.
-        autoload_enabled: false               # Toggle OTEL_PHP_AUTOLOAD_ENABLED from bundle config (Dotenv/Secrets run too late).
+        autoload_enabled: false               # Start the SDK from bundle config, for when OTEL_PHP_AUTOLOAD_ENABLED is not in the environment.
         use_putenv: false                     # Also write via putenv() (not thread-safe).
         resource_attributes: []               # Merged into OTEL_RESOURCE_ATTRIBUTES; bundle wins. Example: {'service.version': '%env(APP_VERSION)%'}
+        outage_protection:                    # see "When the collector is down" below
+            enabled: false
+            max_retries: 0                    # retries before exports pause
+            cooldown: 30                      # seconds without exports after one failed
         exporter_otlp_headers: []             # Merged into OTEL_EXPORTER_OTLP_HEADERS; bundle wins. Example: {'Authorization': 'Bearer %env(OTEL_API_BEARER_TOKEN)%'}
 ```
 
@@ -125,7 +155,7 @@ GET /articles/{id}
 - `kernel.request`, `kernel.controller`, `kernel.controller_arguments`, `kernel.view`, `kernel.response` and `kernel.exception` each get an INTERNAL span with a `kernel.event` attribute.
 - The controller gets an INTERNAL span named after it, with `code.function.name`. It runs from the end of `kernel.controller_arguments` to the next kernel event, and is active meanwhile, so the controller's queries and HTTP calls are its children.
 - `kernel.request` is the one step whose span is not active while it runs: the request span itself is started by a `kernel.request` listener, so this span is created when the event ends, from the time it started. Spans opened by its listeners, such as a query from a security user provider, are children of the request span. They still fall within `kernel.request` on the timeline.
-- An HTTP exception below `error_status_threshold`, such as the router's 404, does not mark its step as failed, like the request span.
+- A step an exception escaped from is failed only when the request is. The router's 404, the firewall's 403 and an exception a listener turns into a 409 leave it unset, like the request span. The exception itself is recorded once, on the request span.
 - `traceway.db.spans_dropped` (see `traces.doctrine.max_spans_per_trace`) goes on the span that is active when a statement is skipped. With kernel tracing, statements run by the controller put it on the controller span, no longer on the request span; filter on any span of the trace rather than on the server span. The count covers the whole trace, so when statements are skipped in several steps, the last of them carries the total.
 
 It is off by default because it adds five or six spans to every traced request. To find the slowest step of a route:
@@ -140,13 +170,14 @@ In dev, the profiler keeps seeing every listener: the bundle decorates `event_di
 
 | Variable | Example | Description |
 |---|---|---|
-| `OTEL_PHP_AUTOLOAD_ENABLED` | `true` | Enable SDK auto-initialization |
+| `OTEL_PHP_AUTOLOAD_ENABLED` | `true` | Enable SDK auto-initialization. Works from the environment and from `.env`: the SDK looks for it before Symfony reads `.env`, so the bundle starts the SDK at boot in that case |
 | `OTEL_SERVICE_NAME` | `my-symfony-app` | Service name shown in your backend |
 | `OTEL_TRACES_EXPORTER` | `otlp` | Traces exporter (`otlp`, `zipkin`, `console`, `none`) |
 | `OTEL_LOGS_EXPORTER` | `otlp` | Logs exporter (`otlp`, `console`, `none`) — only used when `logs.export.enabled: true` |
 | `OTEL_METRICS_EXPORTER` | `otlp` | Metrics exporter (`otlp`, `console`, `none`) — only used when `metrics.enabled: true` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Collector/backend endpoint |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Protocol (`http/json`, `http/protobuf`, `grpc`). `grpc` is **not** included out of the box — see [gRPC transport](#grpc-transport) below. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `1000` | Milliseconds one export attempt may take (SDK default: 10000) — see [When the collector is down](#when-the-collector-is-down) |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | `http://localhost:4318/v1/metrics` | Override the generic endpoint for metrics |
 | `OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT` | `2048` | Truncate long log attribute values (stack traces, dumped context). Records in the field average ~4 KB; most of it is context. |
 | `OTEL_PHP_DEBUG_SCOPES_DISABLED` | `1` | Skip OTel's `DebugScope` (a `debug_backtrace()` per span activation) when `zend.assertions=1`. The bundle sets it automatically when `kernel.debug` is false. |
@@ -167,6 +198,99 @@ composer require open-telemetry/transport-grpc
 ```
 
 Run `bin/console traceway:doctor` after installing — it will warn if `grpc` is selected without the required pieces.
+
+## When the collector is down
+
+PHP exports from the process that served the request. A collector that refuses connections costs milliseconds, but one that does not answer, because of a firewall or a hung host, costs `OTEL_EXPORTER_OTLP_TIMEOUT` (10 s) four times, since the SDK retries three times: 40 seconds during which a PHP-FPM worker serves nobody.
+
+```yaml
+open_telemetry:
+    sdk:
+        outage_protection:
+            enabled: true
+```
+
+The first export that fails then pauses all exports to that collector for `cooldown` seconds, for every PHP process of the application, and telemetry produced meanwhile is dropped. Set `OTEL_EXPORTER_OTLP_TIMEOUT=1000` as well, so the attempt that finds out is short. A 4xx answer pauses nothing: the collector is up and refuses the payload. Applies to `http/json` and `http/protobuf`, not to `grpc`. After the cooldown, one process finds out whether the collector is back while the others go on dropping. The state is a file in the kernel's cache directory, or in the system's temporary directory when that one is read-only.
+
+## Request details
+
+Three options put more on the request span. All are off by default, since what they record can be personal data.
+
+- `traces.record_user_id: true` sets `user.id` to the authenticated user's identifier, at the moment the firewall stores its token. A lazy firewall is not forced to authenticate, so a request that never needed the user has no `user.id`.
+- `traces.captured_request_headers` and `traces.captured_response_headers` list headers to record. `traces.http_client` has the same two options for outgoing requests. `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` and `X-Auth-Token` are recorded as `REDACTED` when listed.
+
+For anything else, set attributes yourself. In a controller, the active span is the request span, unless `traces.kernel` is on:
+
+```php
+use OpenTelemetry\API\Trace\Span;
+
+Span::getCurrent()->setAttribute('shop.order.id', $order->getId());
+```
+
+## Symfony AI
+
+With `symfony/ai-bundle` 1.0 installed, agents, model calls and tools are traced without configuration, in the [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai):
+
+```
+invoke_agent support
+├─ chat gpt-5
+├─ execute_tool order_status
+└─ chat gpt-5
+```
+
+A model call records provider, model, request options, token usage (cached and reasoning tokens apart) and finish reason. That includes streamed answers, whose span ends with the last chunk and carries the time to the first one. Platforms of the `cache` and `failover` kind are left out, since the platforms behind them are traced. Prompts and answers stay out of your backend unless you set `traces.ai.record_content: true`. `metrics.ai.enabled: true` adds the [token and duration metrics](metrics.md#symfony-ai).
+
+## Links to the trace
+
+With `traces.trace_url` set to where your backend shows a trace, the web profiler links to it: the toolbar shows the trace ID, and the panel a button. Three Twig functions do the same for your templates:
+
+| Function | Result |
+|---|---|
+| `trace_id()` | The current trace ID, for an error page your support asks about |
+| `trace_url()` | The link, or nothing when the sampler left the request out |
+| `trace_meta()` | `<meta name="traceparent" …>`, from which browser instrumentation continues the trace |
+
+## Your own processors and sampler
+
+```yaml
+open_telemetry:
+    traces:
+        span_processors: [App\Telemetry\TenantSpanProcessor]
+        sampler: App\Telemetry\PriorityCustomerSampler
+```
+
+Both are services, so they can use the rest of your application. Processors run in this order, before spans are exported. They are built when the first span needs the SDK, and apply when `OTEL_PHP_AUTOLOAD_ENABLED` starts it; everything else about it still comes from the environment.
+
+## One message at a time
+
+`TraceStamp` overrides for a single message how its span is named and whether it continues the trace it was dispatched in:
+
+```php
+use Traceway\OpenTelemetryBundle\Messenger\TraceStamp;
+
+$bus->dispatch($message, [new TraceStamp('nightly import', TraceStamp::LINK)]);
+```
+
+`LINK` starts a trace of its own that links back, as `root_spans: true` does for every message; `CONTINUE` is the opposite. Leave out either argument to keep the configured behavior.
+
+## Naming the trace in the database
+
+`traces.doctrine.propagate_context: true` appends the trace context to each statement, in the format of [SQL commenter](https://google.github.io/sqlcommenter/spec/):
+
+```sql
+SELECT * FROM orders WHERE id = ? /*traceparent='00-7e83bd37…-4016f900…-01'*/
+```
+
+The slow query log and tools like `pg_stat_activity` then name the trace a statement belongs to. Only sampled requests get the comment, and it holds no baggage. It makes the text of every statement unique, which costs MySQL, Oracle and SQL Server their cached plans, so measure before you leave it on.
+
+## What leaves your application
+
+Telemetry is copied to another system, so the bundle records little that is personal by default. What is worth knowing:
+
+- **Outgoing requests carry the trace context to every host**, and with it any `baggage` your own clients sent. `traces.http_client.propagate_to` limits both to the hosts you name. Redirects that Symfony HttpClient follows by itself keep the headers.
+- **Clients can choose their trace.** A `traceparent` header is honoured as W3C asks, including one that says "not sampled". Drop the header at your edge, or use a sampler that is not parent-based, where that matters.
+- **Exception messages are recorded.** URLs in them, in log messages and in log context are redacted like `url.full`, and so are the arguments of a failed `RunCommandMessage` or `RunProcessMessage`. Values a database puts into its own errors are not: PostgreSQL names the duplicate key, for example.
+- **`record_client_ip: false`** also leaves out `network.peer.address`, which is the client's address when no proxy is in front.
 
 ## Keeping telemetry volume down
 

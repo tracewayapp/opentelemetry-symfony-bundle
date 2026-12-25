@@ -4,18 +4,22 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Cache;
 
+use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\TestCase;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Cache\PruneableInterface;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Cache\TraceableCachePool;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class TraceableCachePoolTest extends TestCase
@@ -722,5 +726,45 @@ final class TraceableCachePoolTest extends TestCase
         };
 
         return $mock;
+    }
+
+    public function testResetTellsThePoolAboutTheShutdown(): void
+    {
+        $pool = new class extends ArrayAdapter {
+            /** @var list<mixed> */
+            public array $received = [];
+
+            public function reset(): void
+            {
+                $this->received = \func_get_args();
+            }
+        };
+
+        (new TraceableCachePool($pool, 'test', 'pool'))->reset(true);
+
+        self::assertSame([true], $pool->received);
+    }
+
+    public function testFastOperationsAreOnlyCounted(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app', minDurationMs: 1000);
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('GET /')->startSpan();
+        $open = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
+        for ($i = 0; $i < 3; ++$i) {
+            $pool->get('key', static fn (): string => 'value');
+        }
+        $open->end();
+
+        self::assertCount(1, $this->exporter->getSpans());
+        self::assertSame(1, $this->exporter->getSpans()[0]->getAttributes()->get('traceway.cache.misses'));
+        self::assertSame(2, $this->exporter->getSpans()[0]->getAttributes()->get('traceway.cache.hits'));
+    }
+
+    public function testPollingOutsideAUnitOfWorkIsNotTraced(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app', onlyWithParent: true);
+        self::assertSame('value', $pool->get('key', static fn (): string => 'value'));
+
+        self::assertCount(0, $this->exporter->getSpans());
     }
 }

@@ -30,10 +30,10 @@ Works with any OpenTelemetry-compatible backend: [Traceway](https://tracewayapp.
 ## Installation
 
 ```bash
-composer require traceway/opentelemetry-symfony
+composer require traceway/opentelemetry-symfony open-telemetry/exporter-otlp
 ```
 
-Symfony Flex registers the bundle automatically. Without Flex, add it to `config/bundles.php`:
+Symfony Flex asks whether to run the bundle's recipe, which comes from the contrib repository; answer yes to have the bundle registered. Without Flex, or if you declined, add it to `config/bundles.php`:
 
 ```php
 return [
@@ -52,6 +52,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 OTEL_EXPORTER_OTLP_PROTOCOL=http/json
 ```
 
+Put these in the environment or in `.env`; both work.
+
 That's it. Every HTTP request, console command, outgoing call, Messenger job, DB query, cache operation, and Twig render is now traced.
 
 Prefer configuring the SDK via the bundle instead of raw env vars (works with DotEnv and Symfony Secrets)? See the `open_telemetry.sdk` section in [docs/configuration.md](docs/configuration.md).
@@ -64,11 +66,11 @@ bin/console traceway:doctor
 
 ## What Gets Traced
 
-HTTP requests (with route templates), Console commands, outgoing HTTP through Symfony HttpClient, any PSR-18 client and Guzzle, Messenger, Scheduler, Mailer, Doctrine DBAL, Cache, Twig and, opt-in, the steps of the HTTP kernel — plus Monolog `trace_id`/`span_id` correlation and opt-in OTel log export. Each subsystem is individually toggleable. See **[docs/index.md](docs/index.md)** for the per-component span breakdown.
+HTTP requests (with route templates), Console commands, outgoing HTTP through Symfony HttpClient, any PSR-18 client and Guzzle, Messenger, Scheduler, Mailer, Doctrine DBAL, Cache, Twig, Symfony AI (agents, model calls and tools) and, opt-in, the steps of the HTTP kernel — plus Monolog `trace_id`/`span_id` correlation and opt-in OTel log export. Each subsystem is individually toggleable. See **[docs/index.md](docs/index.md)** for the per-component span breakdown.
 
 ## Semantic Conventions
 
-Audited against the current [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/): every stable MUST/Required/Conditionally-Required rule is implemented, Recommended attributes are emitted wherever the data exists, and all deviations are deliberate and spec-permitted. See **[docs/semantic-conventions.md](docs/semantic-conventions.md)** for the conformance statement, deviations, and known limitations.
+Audited against the current [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/): every stable MUST/Required/Conditionally-Required rule is implemented, CI checks everything the bundle emits with OpenTelemetry's own [Weaver](https://github.com/open-telemetry/weaver), Recommended attributes are emitted wherever the data exists, and all deviations are deliberate and spec-permitted. See **[docs/semantic-conventions.md](docs/semantic-conventions.md)** for the conformance statement, deviations, and known limitations.
 
 ## Configuration
 
@@ -80,6 +82,8 @@ open_telemetry:
         excluded_paths: [/health, /_profiler, /_wdt]
     metrics:
         enabled: true
+        http_server:
+            enabled: true          # each metrics subsystem has its own switch
     logs:
         correlation:
             enabled: true
@@ -113,7 +117,7 @@ Mock in tests with `$this->createStub(TracingInterface::class)` and have `trace(
 
 ## Metrics
 
-Opt-in OpenTelemetry metrics — Messenger, Doctrine DBAL, HTTP server, HTTP client (Symfony HttpClient, Guzzle and PSR-18), and Mailer — alongside a `MeterRegistryInterface` for custom counters/histograms/gauges. See **[docs/metrics.md](docs/metrics.md)**.
+Opt-in OpenTelemetry metrics — Messenger, Doctrine DBAL, HTTP server, HTTP client (Symfony HttpClient, Guzzle and PSR-18), Mailer and Symfony AI — alongside a `MeterRegistryInterface` for custom counters/histograms/gauges. See **[docs/metrics.md](docs/metrics.md)**.
 
 ## Doctor
 

@@ -214,15 +214,23 @@ final class MeteredResponse implements ResponseInterface, StreamableInterface
             return;
         }
 
+        // As in TracedResponse: Symfony waits for the unread response here, and throws when it failed.
+        try {
+            UnreadResponse::settle($this->response);
+        } catch (\Throwable $e) {
+            $this->finalizeWithError($e);
+
+            throw $e;
+        }
+
         try {
             $statusCode = $this->response->getInfo('http_code');
-            if (\is_int($statusCode) && $statusCode > 0) {
-                $this->finalize($statusCode, null);
-            } else {
-                $this->finalized = true;
-            }
         } catch (\Throwable) {
-            // Destructor must not throw.
+            return;
+        }
+
+        if (\is_int($statusCode) && $statusCode > 0) {
+            $this->finalize($statusCode, null);
         }
     }
 

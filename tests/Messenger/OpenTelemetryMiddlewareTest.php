@@ -7,16 +7,23 @@ namespace Traceway\OpenTelemetryBundle\Tests\Messenger;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Messenger\RunCommandMessage;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\StackMiddleware;
 use Symfony\Component\Messenger\Stamp\ConsumedByWorkerStamp;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
+use Symfony\Component\Messenger\Stamp\RedispatchStamp;
+use Symfony\Component\Process\Messenger\RunProcessMessage;
+use Symfony\Component\Process\Process;
 use Symfony\Component\Scheduler\Generator\MessageContext;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\TraceContextStamp;
+use Traceway\OpenTelemetryBundle\Messenger\TraceStamp;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class OpenTelemetryMiddlewareTest extends TestCase
@@ -93,7 +100,7 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         $middleware = new OpenTelemetryMiddleware('test');
         $envelope = new Envelope(new \stdClass());
 
-        $failingMiddleware = new class implements \Symfony\Component\Messenger\Middleware\MiddlewareInterface {
+        $failingMiddleware = new class implements MiddlewareInterface {
             public function handle(Envelope $envelope, \Symfony\Component\Messenger\Middleware\StackInterface $stack): Envelope
             {
                 throw new \RuntimeException('dispatch failed');
@@ -152,7 +159,7 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         $middleware = new OpenTelemetryMiddleware('test');
         $envelope = new Envelope(new \stdClass(), [new ReceivedStamp('sync')]);
 
-        $failingMiddleware = new class implements \Symfony\Component\Messenger\Middleware\MiddlewareInterface {
+        $failingMiddleware = new class implements MiddlewareInterface {
             public function handle(Envelope $envelope, \Symfony\Component\Messenger\Middleware\StackInterface $stack): Envelope
             {
                 throw new \RuntimeException('handler failed');
@@ -219,20 +226,18 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         self::assertCount(0, $this->exporter->getSpans());
     }
 
-    public function testScheduledStampSkipsDispatchSpan(): void
+    public function testScheduledMessageRedispatchedToAnotherTransportIsTracedAsAnyOther(): void
     {
-        $middleware = new OpenTelemetryMiddleware(
-            'test',
-            rootSpans: false,
-            excludeScheduledMessages: true,
-        );
+        $middleware = new OpenTelemetryMiddleware('test', excludeScheduledMessages: true);
+        $stamp = new ScheduledStamp($this->buildScheduledMessageContext());
 
-        $envelope = new Envelope(new \stdClass(), [
-            new ScheduledStamp($this->buildScheduledMessageContext()),
-        ]);
-        $middleware->handle($envelope, new StackMiddleware());
+        $sent = $middleware->handle(new Envelope(new \stdClass(), [$stamp]), new StackMiddleware());
+        self::assertNotNull($sent->last(TraceContextStamp::class), 'or the worker could not continue the trace');
 
-        self::assertCount(0, $this->exporter->getSpans());
+        $middleware->handle($sent->with(new ReceivedStamp('async')), new StackMiddleware());
+
+        [$producer, $consumer] = $this->exporter->getSpans();
+        self::assertSame($producer->getSpanId(), $consumer->getParentSpanId());
     }
 
     public function testScheduledStampIgnoredWhenFlagDisabled(): void
@@ -449,7 +454,7 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         $middleware = new OpenTelemetryMiddleware('test');
         $envelope = new Envelope(new \stdClass(), [new ReceivedStamp('async')]);
 
-        $failing = new class implements \Symfony\Component\Messenger\Middleware\MiddlewareInterface {
+        $failing = new class implements MiddlewareInterface {
             public function handle(Envelope $envelope, \Symfony\Component\Messenger\Middleware\StackInterface $stack): Envelope
             {
                 throw new \RuntimeException('handler failed');
@@ -464,5 +469,72 @@ final class OpenTelemetryMiddlewareTest extends TestCase
 
         $attributes = $this->exporter->getSpans()[0]->getAttributes()->toArray();
         self::assertSame(\RuntimeException::class, $attributes['error.type']);
+    }
+
+    public function testTraceStampOverridesNameAndStrategyForOneMessage(): void
+    {
+        $producer = ['traceparent' => '00-'.str_repeat('a', 32).'-'.str_repeat('b', 16).'-01'];
+        $received = static fn (TraceStamp $stamp): Envelope => new Envelope(new \stdClass(), [new ReceivedStamp('async'), new TraceContextStamp($producer), $stamp]);
+
+        (new OpenTelemetryMiddleware('test'))->handle($received(new TraceStamp('nightly import', TraceStamp::LINK)), new StackMiddleware());
+        (new OpenTelemetryMiddleware('test', rootSpans: true))->handle($received(new TraceStamp(strategy: TraceStamp::CONTINUE)), new StackMiddleware());
+
+        [$linked, $continued] = $this->exporter->getSpans();
+        self::assertSame('process nightly import', $linked->getName());
+        self::assertNotSame(str_repeat('a', 32), $linked->getTraceId());
+        self::assertSame(str_repeat('a', 32), $linked->getLinks()[0]->getSpanContext()->getTraceId());
+        self::assertSame(str_repeat('b', 16), $continued->getParentSpanId());
+    }
+
+    public function testTraceStampRejectsAnUnknownStrategy(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new TraceStamp(strategy: 'root');
+    }
+
+    #[DataProvider('commandMessageProvider')]
+    public function testCommandLinesOfFailedMessagesAreRedacted(object $message, string $error): void
+    {
+        $failing = $this->createStub(MiddlewareInterface::class);
+        $failing->method('handle')->willThrowException(new \RuntimeException($error));
+
+        try {
+            $middleware = new OpenTelemetryMiddleware('test');
+            $middleware->handle(new Envelope($message, [new ReceivedStamp('async')]), new StackMiddleware([$middleware, $failing]));
+            self::fail('The exception goes on.');
+        } catch (\RuntimeException $e) {
+            self::assertSame($error, $e->getMessage());
+        }
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertStringNotContainsString('S3cr3t', $span->getStatus()->getDescription());
+        self::assertStringNotContainsString('S3cr3t', json_encode($span->getEvents()[0]->getAttributes()->toArray(), \JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @return iterable<string, array{object, string}>
+     */
+    public static function commandMessageProvider(): iterable
+    {
+        $line = 'app:sync --api-key=S3cr3t';
+        yield 'command' => [new RunCommandMessage($line), 'Command "'.$line.'" exited with code "1".'];
+        $command = ['sync', '--api-key=S3cr3t'];
+        yield 'process' => [new RunProcessMessage($command), 'The command "'.(new Process($command))->getCommandLine().'" failed.'];
+    }
+
+    public function testAForwardedScheduleTakesItsTraceAlong(): void
+    {
+        if (!class_exists(RedispatchStamp::class)) {
+            self::markTestSkipped('Symfony 8.2 forwards what a schedule redispatches.');
+        }
+
+        $context = new MessageContext('main', 'id', new PeriodicalTrigger(60), new \DateTimeImmutable());
+        $envelope = new Envelope(new \stdClass(), [new ReceivedStamp('scheduler_main'), new ScheduledStamp($context), new RedispatchStamp()]);
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('redispatch Report')->startSpan();
+        $scope = $span->activate();
+        $sent = (new OpenTelemetryMiddleware('test', excludeScheduledMessages: true))->handle($envelope, new StackMiddleware());
+        $scope->detach();
+
+        self::assertStringContainsString($span->getContext()->getTraceId(), $sent->last(TraceContextStamp::class)?->getHeaders()['traceparent'] ?? '');
     }
 }

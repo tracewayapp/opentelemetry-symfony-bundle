@@ -4,16 +4,22 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Monolog;
 
+use Monolog\Formatter\FormatterInterface;
 use Monolog\Formatter\NormalizerFormatter;
 use Monolog\Handler\AbstractProcessingHandler;
 use Monolog\Level;
 use Monolog\LogRecord;
+use Monolog\Processor\PsrLogMessageProcessor;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Logs\LoggerInterface;
 use OpenTelemetry\API\Logs\Severity;
+use OpenTelemetry\SDK\Common\Exception\StackTraceFormatter;
+use Symfony\Component\ErrorHandler\Error\OutOfMemoryError;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Traceway\OpenTelemetryBundle\Util\MemoryLimit;
+use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
 /**
  * Monolog handler that exports log records via the OpenTelemetry Logs API.
@@ -64,10 +70,30 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
         return parent::isHandling($record) && !\in_array($record->channel, $this->excludedChannels, true);
     }
 
+    /** Records are exported field by field, so the text Monolog would format for each of them is never used. */
+    protected function getDefaultFormatter(): FormatterInterface
+    {
+        return new class implements FormatterInterface {
+            public function format(LogRecord $record): string
+            {
+                return '';
+            }
+
+            public function formatBatch(array $records): string
+            {
+                return '';
+            }
+        };
+    }
+
     protected function write(LogRecord $record): void
     {
         if ($this->emitting || $this->isExcludedHttpException($record)) {
             return;
+        }
+
+        if (($record->context['exception'] ?? null) instanceof OutOfMemoryError) {
+            MemoryLimit::raiseIfExhausted();
         }
 
         $this->emitting = true;
@@ -77,7 +103,7 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                 ->setTimestamp(((int) $record->datetime->format('Uu')) * 1000)
                 ->setSeverityNumber(Severity::fromPsr3($record->level->toPsrLogLevel()))
                 ->setSeverityText($record->level->getName())
-                ->setBody($record->message);
+                ->setBody(UrlSanitizer::sanitizeText($this->interpolate($record)));
 
             $contextPrefix = $this->unprefixedAttributes ? '' : 'monolog.context.';
             $extraPrefix = $this->unprefixedAttributes ? '' : 'monolog.extra.';
@@ -85,6 +111,8 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
             foreach ($record->context as $key => $value) {
                 if ('exception' === $key && $value instanceof \Throwable) {
                     $builder->setException($value);
+                    $builder->setAttribute('exception.message', UrlSanitizer::sanitizeText($value->getMessage()));
+                    $builder->setAttribute('exception.stacktrace', UrlSanitizer::sanitizeText(StackTraceFormatter::format($value)));
                     continue;
                 }
                 $builder->setAttribute($contextPrefix.$key, $this->toAttributeValue($value));
@@ -225,11 +253,25 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
         ];
     }
 
+    /** MonologBundle fills in placeholders for its own handlers, but not for those of type "service". */
+    private function interpolate(LogRecord $record): string
+    {
+        try {
+            return (new PsrLogMessageProcessor())($record)->message;
+        } catch (\Throwable) {
+            return $record->message;
+        }
+    }
+
     /**
      * @return bool|int|float|string|array<int, bool|int|float|string|null>|null
      */
     private function toAttributeValue(mixed $value): bool|int|float|string|array|null
     {
+        if (\is_string($value)) {
+            return UrlSanitizer::sanitizeText($value);
+        }
+
         if (null === $value || \is_scalar($value)) {
             return $value;
         }
@@ -237,7 +279,7 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
         $normalized = $this->normalizer->normalizeValue($value);
 
         if (null === $normalized || \is_scalar($normalized)) {
-            return $normalized;
+            return \is_string($normalized) ? UrlSanitizer::sanitizeText($normalized) : $normalized;
         }
 
         if (array_is_list($normalized)) {
@@ -247,13 +289,13 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                     $scalarList = null;
                     break;
                 }
-                $scalarList[] = $item;
+                $scalarList[] = \is_string($item) ? UrlSanitizer::sanitizeText($item) : $item;
             }
             if (null !== $scalarList) {
                 return $scalarList;
             }
         }
 
-        return json_encode($normalized, \JSON_UNESCAPED_SLASHES | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '[unserializable]';
+        return UrlSanitizer::sanitizeText(json_encode($normalized, \JSON_UNESCAPED_SLASHES | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '[unserializable]');
     }
 }

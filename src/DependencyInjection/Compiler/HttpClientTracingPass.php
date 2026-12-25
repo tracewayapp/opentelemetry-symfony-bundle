@@ -60,6 +60,7 @@ final class HttpClientTracingPass implements CompilerPassInterface
             $decorator->setArgument('$client', new Reference($innerId));
             $decorator->setArgument('$tracerName', $tracerName);
             $decorator->setArgument('$excludedHosts', $excludedHosts);
+            self::applyClientOptions($container, $decorator);
             $decorator->setDecoratedService($clientId, $innerId, self::TRACER_PRIORITY);
             $decorator->addTag('kernel.reset', ['method' => 'reset']);
 

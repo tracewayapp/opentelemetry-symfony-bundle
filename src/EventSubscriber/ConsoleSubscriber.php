@@ -4,21 +4,23 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 
-use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\Context\ScopeInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\Console\Event\ConsoleCommandEvent;
 use Symfony\Component\Console\Event\ConsoleErrorEvent;
 use Symfony\Component\Console\Event\ConsoleTerminateEvent;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Automatic console command instrumentation for Symfony using OpenTelemetry.
@@ -34,10 +36,10 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
     /** Worker commands whose span lasts as long as the process; excluded from tracing unless traces.console.trace_long_running_commands is true. */
     public const LONG_RUNNING_COMMANDS = ['messenger:consume', 'messenger:consume-messages'];
 
-    /** @var \SplObjectStorage<Command, array{SpanInterface, ScopeInterface, bool}> */
+    /** @var \SplObjectStorage<Command, array{OpenSpan, bool}> */
     private \SplObjectStorage $commandSpans;
 
-    /** @var array{SpanInterface, ScopeInterface, bool}|null Fallback for events with null command */
+    /** @var array{OpenSpan, bool}|null Fallback for events with null command */
     private ?array $orphanSpan = null;
 
     /** @var string[] */
@@ -46,10 +48,12 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
     /**
      * @param string   $tracerName       Instrumentation library name
      * @param string[] $excludedCommands Command names to skip (e.g. cache:clear, assets:install)
+     * @param bool     $recordArguments  Whether process.command_args holds the values of arguments and options
      */
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
         array $excludedCommands = [],
+        private readonly bool $recordArguments = false,
     ) {
         $this->excludedCommands = array_values($excludedCommands);
         $this->commandSpans = new \SplObjectStorage();
@@ -69,7 +73,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
 
     public function __destruct()
     {
-        $this->drainSpans(suppressScopeNotice: true);
+        OpenSpan::drain($this);
     }
 
     public function reset(): void
@@ -92,10 +96,10 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
 
         // Nested re-runs of the same Command instance must not leak the previous entry.
         if (null !== $command && $this->commandSpans->offsetExists($command)) {
-            [$staleSpan, $staleScope] = $this->commandSpans[$command];
-            $this->commandSpans->offsetUnset($command);
-            $staleSpan->end();
-            @$staleScope->detach();
+            $this->commandSpans[$command][0]->end();
+        }
+        if (null === $command) {
+            ($this->orphanSpan[0] ?? null)?->end();
         }
 
         $builder = $this->getTracer()
@@ -109,41 +113,23 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             $builder->setAttribute('process.pid', $pid);
         }
 
-        $argv = $_SERVER['argv'] ?? null;
-        if (\is_array($argv) && [] !== $argv) {
-            $args = array_values(array_map(
-                static fn (mixed $arg): string => \is_scalar($arg) ? (string) $arg : '',
-                $argv,
-            ));
+        $args = $this->commandArgs($event->getInput(), $commandName);
+        if ([] !== $args) {
             $builder->setAttribute('process.command_args', $args);
-        } else {
-            $args = (string) $event->getInput();
-            if ('' !== $args) {
-                $builder->setAttribute('process.command_args', [$args]);
-            }
         }
 
         $span = $builder->startSpan();
 
-        // Mirrors SpanInterface::activate(), plus the worker marker only_with_parent reads back off the context.
-        $context = Context::getCurrent()->withContextValue($span);
-        if (\in_array($commandName, self::LONG_RUNNING_COMMANDS, true)) {
-            $context = LongRunningCommandSpan::storeIn($context, $span);
-        }
-        $scope = $context->activate();
+        // A worker is no unit of work itself: what it handles gets main spans of its own.
+        $context = \in_array($commandName, self::LONG_RUNNING_COMMANDS, true)
+            ? LongRunningCommandSpan::storeIn(Context::getCurrent()->withContextValue($span), $span)
+            : MainSpan::contextFor($span);
 
-        $entry = [$span, $scope, false];
+        $entry = [OpenSpan::activate($this, $span, $context), false];
 
         if (null !== $command) {
             $this->commandSpans[$command] = $entry;
         } else {
-            // Same stale-entry handling as commandSpans: never overwrite a live orphan.
-            if (null !== $this->orphanSpan) {
-                [$staleSpan, $staleScope] = $this->orphanSpan;
-                $this->orphanSpan = null;
-                $staleSpan->end();
-                @$staleScope->detach();
-            }
             $this->orphanSpan = $entry;
         }
     }
@@ -155,17 +141,16 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             return;
         }
 
-        [$span, $scope] = $entry;
+        [$open] = $entry;
+        $span = $open->span;
 
         if (!$span->isRecording()) {
             return;
         }
 
-        $span->recordException($event->getError());
-        $span->setAttribute('error.type', ErrorTypeResolver::resolve($event->getError()));
-        $span->setStatus(StatusCode::STATUS_ERROR, $event->getError()->getMessage());
+        SpanFailure::record($span, $event->getError());
 
-        $updated = [$span, $scope, true];
+        $updated = [$open, true];
         $command = $event->getCommand();
         if (null !== $command && $this->commandSpans->offsetExists($command)) {
             $this->commandSpans[$command] = $updated;
@@ -182,7 +167,8 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             return;
         }
 
-        [$span, $scope, $errorRecorded] = $entry;
+        [$open, $errorRecorded] = $entry;
+        $span = $open->span;
 
         $exitCode = $event->getExitCode();
         $span->setAttribute('process.exit.code', $exitCode);
@@ -192,8 +178,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             $span->setStatus(StatusCode::STATUS_ERROR);
         }
 
-        $span->end();
-        $scope->detach();
+        $open->end();
 
         if (null !== $command && $this->commandSpans->offsetExists($command)) {
             $this->commandSpans->offsetUnset($command);
@@ -203,7 +188,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
     }
 
     /**
-     * @return array{SpanInterface, ScopeInterface, bool}|null
+     * @return array{OpenSpan, bool}|null
      */
     private function resolveEntry(?Command $command): ?array
     {
@@ -214,30 +199,72 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         return $this->orphanSpan;
     }
 
-    private function drainSpans(bool $suppressScopeNotice = false): void
+    /**
+     * @return list<string>
+     */
+    private function commandArgs(InputInterface $input, string $commandName): array
     {
-        foreach ($this->commandSpans as $command) {
-            [$span, $scope] = $this->commandSpans[$command];
-            $span->end();
-            if ($suppressScopeNotice) {
-                @$scope->detach();
-            } else {
-                $scope->detach();
+        $argv = $_SERVER['argv'] ?? null;
+        if (ArgvInput::class === $input::class && \is_array($argv) && [] !== $argv) {
+            $args = array_values(array_map(static fn (mixed $arg): string => \is_scalar($arg) ? (string) $arg : '', $argv));
+        } else {
+            // Run from code (Scheduler's RunCommandMessage, Application::find()->run()): argv belongs to another command.
+            try {
+                // The string form does not quote every option, so the tokens are better where Symfony gives them (7.1).
+                $rawTokens = [$input, 'getRawTokens'];
+                $tokens = \is_callable($rawTokens) ? $rawTokens() : null;
+                $args = \is_array($tokens) ? array_values(array_filter($tokens, \is_string(...))) : self::tokenize((string) $input);
+            } catch (\Throwable) {
+                // ArrayInput takes null and objects, but cannot turn them into a string.
+                $args = [$commandName];
             }
         }
 
-        $this->commandSpans = new \SplObjectStorage();
+        return $this->recordArguments ? $args : self::redact($args, $commandName);
+    }
 
-        if (null !== $this->orphanSpan) {
-            [$span, $scope] = $this->orphanSpan;
-            $span->end();
-            if ($suppressScopeNotice) {
-                @$scope->detach();
-            } else {
-                $scope->detach();
-            }
-            $this->orphanSpan = null;
+    /**
+     * Splits what InputInterface::__toString() put together, shell quoting included.
+     *
+     * @return list<string>
+     */
+    private static function tokenize(string $command): array
+    {
+        preg_match_all('/(?:[^\s\'"\\\\]++|\'[^\']*+\'|"(?:[^"\\\\]++|\\\\.)*+"|\\\\.)++/s', $command, $tokens);
+
+        return array_map(
+            static fn (string $token): string => preg_replace_callback('/\'([^\']*+)\'|"((?:[^"\\\\]++|\\\\.)*+)"|\\\\(.)/s', static fn (array $quoted): string => implode('', \array_slice($quoted, 1)), $token) ?? $token,
+            $tokens[0],
+        );
+    }
+
+    /**
+     * Semconv: SHOULD NOT be collected by default without sanitization. Keeps the script, the command and option names.
+     *
+     * @param list<string> $args
+     *
+     * @return list<string>
+     */
+    private static function redact(array $args, string $commandName): array
+    {
+        $argv = $_SERVER['argv'] ?? null;
+        $script = \is_array($argv) ? $argv[0] ?? null : null;
+
+        $redacted = [];
+        $onlyArguments = false;
+        foreach ($args as $i => $arg) {
+            $redacted[] = match (true) {
+                $onlyArguments => 'REDACTED',
+                $arg === $commandName, 0 === $i && $script === $arg, '--' === $arg => $arg,
+                1 === preg_match('/^(--[^=]+)=/', $arg, $option) => $option[1].'=REDACTED',
+                str_starts_with($arg, '--'), 1 === preg_match('/^-(?:v{1,3}|.)$/', $arg) => $arg,
+                str_starts_with($arg, '-') => substr($arg, 0, 2).'REDACTED',
+                default => 'REDACTED',
+            };
+            $onlyArguments = $onlyArguments || '--' === $arg;
         }
+
+        return $redacted;
     }
 
     private function isExcluded(string $commandName): bool

@@ -6,21 +6,25 @@ namespace Traceway\OpenTelemetryBundle\Messenger;
 
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\StackInterface;
 use Symfony\Component\Messenger\Stamp\ConsumedByWorkerStamp;
+use Symfony\Component\Messenger\Stamp\FlushBatchHandlersStamp;
+use Symfony\Component\Messenger\Stamp\NoAutoAckStamp;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
+use Symfony\Component\Messenger\Stamp\RedeliveryStamp;
 use Symfony\Component\Messenger\Stamp\SentStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * OpenTelemetry middleware for Symfony Messenger.
@@ -36,17 +40,18 @@ use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
 final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterface
 {
     use TracerAwareTrait;
-    private const SCHEDULED_STAMP_CLASS = 'Symfony\\Component\\Scheduler\\Messenger\\ScheduledStamp';
+
+    /** Innermost message being processed, and how many messages of its batch were settled meanwhile. */
+    private ?SpanInterface $processing = null;
+    private int $settledInBatch = 0;
 
     /**
      * @param string       $tracerName               Instrumentation library name
      * @param bool         $rootSpans                When true, consumed messages create root spans (no parent)
      *                                               so task-oriented backends classify them as independent jobs
-     * @param bool         $excludeScheduledMessages Skip envelopes carrying Symfony's ScheduledStamp on both dispatch and
-     *                                               consume paths. Enabled automatically when scheduler instrumentation is
-     *                                               active so the richer
-     *                                               {@see \Traceway\OpenTelemetryBundle\EventSubscriber\SchedulerSubscriber}
-     *                                               span owns scheduled-task observability without duplicate messenger spans.
+     * @param bool         $excludeScheduledMessages Leave messages coming straight from a schedule to
+     *                                               {@see \Traceway\OpenTelemetryBundle\EventSubscriber\SchedulerSubscriber},
+     *                                               which gives them a richer span. Enabled with scheduler instrumentation.
      * @param list<string> $excludedMessages         Message classes or interfaces skipped on both paths
      */
     public function __construct(
@@ -63,8 +68,12 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
             return $stack->next()->handle($envelope, $stack);
         }
 
-        if ($this->isScheduledMessage($envelope) || $this->isExcludedMessage($envelope)) {
+        if ($this->isExcludedMessage($envelope)) {
             return $stack->next()->handle($envelope, $stack);
+        }
+
+        if ($this->excludeScheduledMessages && ScheduledRun::isDirect($envelope)) {
+            return $stack->next()->handle(ScheduledRun::isForwarded($envelope) ? self::withTraceContext($envelope) : $envelope, $stack);
         }
 
         if ($this->isConsuming($envelope)) {
@@ -90,19 +99,6 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         return false;
     }
 
-    private function isScheduledMessage(Envelope $envelope): bool
-    {
-        if (!$this->excludeScheduledMessages) {
-            return false;
-        }
-
-        if (!class_exists(self::SCHEDULED_STAMP_CLASS)) {
-            return false;
-        }
-
-        return null !== $envelope->last(self::SCHEDULED_STAMP_CLASS);
-    }
-
     /**
      * Dispatch side: create a PRODUCER span and inject trace context into the envelope.
      */
@@ -111,36 +107,24 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         $messageClass = $envelope->getMessage()::class;
         $spanName = $this->resolveSpanName($messageClass, 'send');
 
+        $dispatched = $envelope->last(DispatchContextStamp::class);
+        $envelope = $envelope->withoutAll(DispatchContextStamp::class);
+
         $span = $this->getTracer()
             ->spanBuilder($spanName)
+            ->setParent(null !== $dispatched ? $dispatched->context : Context::getCurrent())
             ->setSpanKind(SpanKind::KIND_PRODUCER)
             ->setAttribute('messaging.system', 'symfony_messenger')
+            ->setAttribute('messaging.system.name', 'symfony_messenger')
             ->setAttribute('messaging.operation.type', 'send')
             ->setAttribute('messaging.operation.name', 'send')
             ->setAttribute('messaging.message.class', $messageClass)
             ->startSpan();
 
-        $scope = $span->activate();
+        $open = OpenSpan::activate($this, $span);
 
         try {
-            if (null === $envelope->last(TraceContextStamp::class)) {
-                $carrier = [];
-                Globals::propagator()->inject($carrier);
-
-                $headers = [];
-                if (\is_array($carrier)) {
-                    foreach ($carrier as $key => $value) {
-                        if (\is_string($key) && \is_string($value)) {
-                            $headers[$key] = $value;
-                        }
-                    }
-                }
-
-                if ([] !== $headers) {
-                    $envelope = $envelope->with(new TraceContextStamp($headers));
-                }
-            }
-
+            $envelope = self::withTraceContext($envelope);
             $envelope = $stack->next()->handle($envelope, $stack);
 
             $destinations = [];
@@ -166,14 +150,11 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
             return $envelope;
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            SpanFailure::record($span, $e, ScheduledRun::commandLines($envelope->getMessage()));
 
             throw $e;
         } finally {
-            $span->end();
-            $scope->detach();
+            $open->end();
         }
     }
 
@@ -190,7 +171,12 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
     private function handleConsume(Envelope $envelope, StackInterface $stack): Envelope
     {
         $messageClass = $envelope->getMessage()::class;
-        $spanName = $this->resolveSpanName($messageClass, 'process');
+        $traceStamp = $envelope->last(TraceStamp::class);
+        $name = $traceStamp?->getName() ?? '';
+        $spanName = '' !== $name ? 'process '.$name : $this->resolveSpanName($messageClass, 'process');
+        $strategy = $traceStamp?->getStrategy() ?? ($this->rootSpans ? TraceStamp::LINK : TraceStamp::CONTINUE);
+        // Not a delivery: the worker reuses the last message of a batch to tell its handler to process what it collected.
+        $isBatchFlush = null !== $envelope->last(FlushBatchHandlersStamp::class);
 
         $tracer = $this->getTracer();
 
@@ -201,7 +187,9 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         $stamp = $envelope->last(TraceContextStamp::class);
         if (null !== $stamp) {
             $extracted = Globals::propagator()->extract($stamp->getHeaders());
-            if ($this->rootSpans) {
+            if ($isBatchFlush) {
+                // Its messages come from different traces, which the links added below lead to.
+            } elseif (TraceStamp::LINK === $strategy) {
                 $linkContext = Span::fromContext($extracted)->getContext();
             } else {
                 $parentContext = $extracted;
@@ -212,6 +200,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
             ->setParent($parentContext)
             ->setSpanKind(SpanKind::KIND_CONSUMER)
             ->setAttribute('messaging.system', 'symfony_messenger')
+            ->setAttribute('messaging.system.name', 'symfony_messenger')
             ->setAttribute('messaging.operation.type', 'process')
             ->setAttribute('messaging.operation.name', 'process')
             ->setAttribute('messaging.message.class', $messageClass);
@@ -233,22 +222,84 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
             $builder->setAttribute('messaging.message.id', (string) $messageId);
         }
 
-        $span = $builder->startSpan();
+        $retryCount = $envelope->last(RedeliveryStamp::class)?->getRetryCount() ?? 0;
+        if ($retryCount > 0) {
+            $builder->setAttribute('messenger.retry_count', $retryCount);
+        }
 
-        $scope = $span->activate();
+        $span = $builder->startSpan();
+        $open = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
+
+        $outer = $this->processing;
+        $outerSettled = $this->settledInBatch;
+        $this->processing = $span;
+        $this->settledInBatch = 0;
+        $isDeferred = $isIdleFlush = false;
 
         try {
-            return $stack->next()->handle($envelope, $stack);
+            if (ScheduledRun::isForwarded($envelope)) {
+                $envelope = self::withTraceContext($envelope);
+            }
+            $envelope = $stack->next()->handle($isBatchFlush ? $envelope : $this->watchBatchOutcome($envelope, $open), $stack);
+            $isDeferred = !$isBatchFlush && null !== $envelope->last(NoAutoAckStamp::class);
+            // Workers also flush when there is nothing left to process; that span is dropped by never ending it.
+            $isIdleFlush = $isBatchFlush && !$this->recordBatchSize($span);
+
+            return $envelope;
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            SpanFailure::record($span, $e, ScheduledRun::commandLines($envelope->getMessage()));
 
             throw $e;
         } finally {
-            $span->end();
-            $scope->detach();
+            if (!$isIdleFlush) {
+                $this->recordBatchSize($span);
+            }
+            $this->processing = $outer;
+            $this->settledInBatch = $outerSettled;
+
+            // A batch handler that keeps the message for later decides its outcome then; see watchBatchOutcome().
+            $isDeferred || $isIdleFlush ? $open->release() : $open->end();
         }
+    }
+
+    private function recordBatchSize(SpanInterface $span): bool
+    {
+        if (0 === $this->settledInBatch) {
+            return false;
+        }
+
+        $span->setAttribute('messaging.batch.message_count', $this->settledInBatch);
+
+        return true;
+    }
+
+    /** Ends a message's span when its batch handler acknowledges or rejects it, possibly while processing another one. */
+    private function watchBatchOutcome(Envelope $envelope, OpenSpan $open): Envelope
+    {
+        return ObservedAckStamp::replaceIn($envelope, function (?\Throwable $e) use ($open): void {
+            ++$this->settledInBatch;
+
+            if ($open->span !== $this->processing) {
+                $this->processing?->addLink($open->span->getContext());
+                if (null !== $e) {
+                    SpanFailure::record($open->span, $e);
+                }
+                $open->end();
+            }
+        });
+    }
+
+    private static function withTraceContext(Envelope $envelope): Envelope
+    {
+        if (null !== $envelope->last(TraceContextStamp::class)) {
+            return $envelope;
+        }
+
+        $carrier = [];
+        Globals::propagator()->inject($carrier);
+        $headers = array_filter((array) $carrier, static fn (mixed $value, mixed $key): bool => \is_string($key) && \is_string($value), \ARRAY_FILTER_USE_BOTH);
+
+        return [] === $headers ? $envelope : $envelope->with(new TraceContextStamp($headers));
     }
 
     private function isConsuming(Envelope $envelope): bool

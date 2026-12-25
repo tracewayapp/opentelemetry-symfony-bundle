@@ -314,7 +314,7 @@ final class OpenTelemetryExtensionTest extends TestCase
         self::assertTrue($def->hasTag('doctrine.middleware'));
         self::assertFalse($def->getArgument('$recordStatements'));
         self::assertTrue($def->getArgument('$onlyWithParent'));
-        self::assertSame(0, $def->getArgument('$maxSpansPerTrace'));
+        self::assertFalse($container->has('open_telemetry.doctrine.span_budget'));
     }
 
     public function testDoctrineSpanCapConfigured(): void
@@ -324,7 +324,8 @@ final class OpenTelemetryExtensionTest extends TestCase
         ]);
 
         $def = $container->findDefinition(DoctrineTraceableMiddleware::class);
-        self::assertSame(250, $def->getArgument('$maxSpansPerTrace'));
+        self::assertSame('open_telemetry.doctrine.span_budget', (string) $def->getArgument('$spanBudget'), 'one budget for the copies DoctrineBundle makes per connection');
+        self::assertSame([250], $container->getDefinition('open_telemetry.doctrine.span_budget')->getArguments());
     }
 
     public function testPsr18AndGuzzleParametersFollowHttpClientConfig(): void
@@ -705,6 +706,7 @@ final class OpenTelemetryExtensionTest extends TestCase
             'autoload_enabled' => true,
             'use_putenv' => true,
             'resource_attributes' => ['service.version' => '1.0', 'deployment.environment' => 'dev'],
+            'outage_protection' => ['enabled' => true, 'max_retries' => 1, 'cooldown' => 60],
             'exporter_otlp_headers' => ['other-config-value' => 'abc', 'Authorization' => 'api-key'],
         ];
 
@@ -713,6 +715,31 @@ final class OpenTelemetryExtensionTest extends TestCase
         self::assertTrue($container->hasParameter('open_telemetry.sdk.config'));
 
         self::assertSame($expected, $container->getParameter('open_telemetry.sdk.config'));
+    }
+
+    public function testNewTracingOptionsReachTheirServices(): void
+    {
+        $container = $this->buildContainer(['traces' => [
+            'captured_request_headers' => ['X-Tenant'],
+            'captured_response_headers' => ['X-Cache'],
+            'console' => ['record_arguments' => true],
+            'doctrine' => ['record_statements' => 'sanitized'],
+        ]]);
+
+        $server = $container->getDefinition('open_telemetry.http_server.subscriber');
+        self::assertSame(['X-Tenant'], $server->getArgument('$capturedRequestHeaders'));
+        self::assertSame(['X-Cache'], $server->getArgument('$capturedResponseHeaders'));
+        self::assertTrue($container->getDefinition('open_telemetry.console.subscriber')->getArgument('$recordArguments'));
+        $doctrine = $container->getDefinition('open_telemetry.doctrine.tracing_middleware');
+        self::assertTrue($doctrine->getArgument('$recordStatements'));
+        self::assertTrue($doctrine->getArgument('$sanitizeStatements'));
+    }
+
+    public function testTraceFlushIsOnByDefaultAndCanBeDisabled(): void
+    {
+        self::assertTrue($this->buildContainer([])->has('open_telemetry.traces.flush_subscriber'));
+        self::assertFalse($this->buildContainer(['traces' => ['flush' => false]])->has('open_telemetry.traces.flush_subscriber'));
+        self::assertFalse($this->buildContainer(['traces' => ['enabled' => false]])->has('open_telemetry.traces.flush_subscriber'));
     }
 
     private function buildContainer(array $config): ContainerBuilder

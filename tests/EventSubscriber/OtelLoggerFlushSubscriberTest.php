@@ -6,11 +6,8 @@ namespace Traceway\OpenTelemetryBundle\Tests\EventSubscriber;
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\ConsoleEvents;
-use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Event\TerminateEvent;
-use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
+use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OtelLoggerFlushSubscriber;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
@@ -37,16 +34,14 @@ final class OtelLoggerFlushSubscriberTest extends TestCase
 
         self::assertSame('flush', $events[KernelEvents::TERMINATE][0]);
         self::assertSame('flush', $events[ConsoleEvents::TERMINATE][0]);
+        self::assertSame('onWorkerRunning', $events[WorkerRunningEvent::class][0]);
     }
 
     public function testFlushDoesNotThrowOnKernelTerminate(): void
     {
         $subscriber = new OtelLoggerFlushSubscriber();
 
-        $kernel = $this->createStub(HttpKernelInterface::class);
-        $event = new TerminateEvent($kernel, new Request(), new Response());
-
-        $subscriber->flush($event);
+        $subscriber->flush();
 
         $this->expectNotToPerformAssertions();
     }

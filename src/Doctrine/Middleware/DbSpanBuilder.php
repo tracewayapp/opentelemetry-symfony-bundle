@@ -9,18 +9,18 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanBuilderInterface;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
-use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * @internal shared span-building logic for Doctrine connection and statement tracing
  */
 final class DbSpanBuilder
 {
+    private const SYSTEMS_WITH_VENDOR_CODES = ['mysql', 'mariadb', 'sqlite', 'microsoft.sql_server', 'oracle.db', 'ibm.db2'];
+
     public static function create(
         TracerInterface $tracer,
         string $sql,
@@ -29,22 +29,26 @@ final class DbSpanBuilder
         ?string $dbName,
         ?string $serverAddress,
         ?int $serverPort,
+        bool $sanitizeStatements = false,
     ): SpanBuilderInterface {
-        $operation = SqlOperationExtractor::extract($sql);
-        $target = SqlOperationExtractor::extractTarget($sql);
-        $spanName = SqlOperationExtractor::spanName($operation, $target, $dbName, $dbSystem);
+        $summary = SqlSummary::of($sql, $dbSystem);
+        $spanName = $summary->name($dbName, $dbSystem);
 
         $builder = $tracer->spanBuilder($spanName)
             ->setSpanKind(SpanKind::KIND_CLIENT)
             ->setAttribute(DbAttributes::DB_SYSTEM_NAME, $dbSystem)
             ->setAttribute(DbAttributes::DB_QUERY_SUMMARY, $spanName);
 
-        if ('UNKNOWN' !== $operation) {
-            $builder->setAttribute(DbAttributes::DB_OPERATION_NAME, $operation);
+        if (null !== $summary->operation) {
+            $builder->setAttribute(DbAttributes::DB_OPERATION_NAME, $summary->operation);
         }
 
-        if (null !== $target) {
-            $builder->setAttribute(DbAttributes::DB_COLLECTION_NAME, $target);
+        if (null !== $summary->collection) {
+            $builder->setAttribute(DbAttributes::DB_COLLECTION_NAME, $summary->collection);
+        }
+
+        if (null !== $summary->storedProcedure) {
+            $builder->setAttribute(DbAttributes::DB_STORED_PROCEDURE_NAME, $summary->storedProcedure);
         }
 
         if (null !== $dbName) {
@@ -52,7 +56,7 @@ final class DbSpanBuilder
         }
 
         if ($recordStatements) {
-            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $sql);
+            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $sanitizeStatements ? SqlSummary::maskLiterals($sql, $dbSystem) : $sql);
         }
 
         if (null !== $serverAddress) {
@@ -74,27 +78,48 @@ final class DbSpanBuilder
         ?string $dbName,
         ?string $serverAddress,
         ?int $serverPort,
+        bool $sanitizeStatements = false,
+        ?int $startTimestamp = null,
     ): SpanInterface {
         try {
-            return self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort)->startSpan();
+            $builder = self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort, $sanitizeStatements);
+            if (null !== $startTimestamp) {
+                $builder->setStartTimestamp($startTimestamp);
+            }
+
+            return $builder->startSpan();
         } catch (\Throwable) {
             return Span::getInvalid();
         }
     }
 
     /**
-     * Records a failed operation: exception event, error.type, SQLSTATE, error status.
+     * Records a failed operation: exception event, error.type, the database's error code, error status.
      */
-    public static function recordFailure(SpanInterface $span, \Throwable $e): void
+    public static function recordFailure(SpanInterface $span, \Throwable $e, string $dbSystem): void
     {
-        $span->recordException($e);
-        $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
+        SpanFailure::record($span, $e);
 
-        $sqlState = $e instanceof DriverException ? $e->getSQLState() : null;
-        if (null !== $sqlState && '' !== $sqlState) {
-            $span->setAttribute(DbAttributes::DB_RESPONSE_STATUS_CODE, $sqlState);
+        $statusCode = self::responseStatusCode($e, $dbSystem);
+        if (null !== $statusCode) {
+            $span->setAttribute(DbAttributes::DB_RESPONSE_STATUS_CODE, $statusCode);
+        }
+    }
+
+    /** Semconv wants the most specific code: SQLSTATE on PostgreSQL, the vendor's own number on the systems that have one. */
+    public static function responseStatusCode(\Throwable $e, string $dbSystem): ?string
+    {
+        if (!$e instanceof DriverException) {
+            return null;
         }
 
-        $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+        $vendorCode = $e->getCode();
+        if (\in_array($dbSystem, self::SYSTEMS_WITH_VENDOR_CODES, true) && 0 !== $vendorCode) {
+            return (string) $vendorCode;
+        }
+
+        $sqlState = $e->getSQLState();
+
+        return '' === $sqlState ? null : $sqlState;
     }
 }

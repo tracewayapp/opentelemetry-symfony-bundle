@@ -14,6 +14,8 @@ open_telemetry:
             enabled: true
 ```
 
+`metrics.enabled` alone only registers `MeterRegistryInterface` for your own instruments: every built-in subsystem below has its own switch, and all are off by default.
+
 ## What Gets Measured
 
 | Instrument | Kind | Unit | Source | Attributes |
@@ -22,17 +24,17 @@ open_telemetry:
 | `messaging.client.consumed.messages` | Counter | `{message}` | Messenger consume | Same as above |
 | `messaging.client.operation.duration` | Histogram | `s` | Messenger dispatch | Same shape, `messaging.operation.{name,type}` = `send`, destination derived from `SentStamp::getSenderAlias()` (falls back to sender FQCN) |
 | `messaging.client.sent.messages` | Counter | `{message}` | Messenger dispatch | Same as above |
-| `db.client.operation.duration` | Histogram | `s` | DBAL connection | `db.system.name`, `db.namespace`, `server.address`, `server.port`, `db.operation.name`, `db.collection.name` (when extractable), `error.type` on failure |
-| `http.server.request.duration` | Histogram | `s` | HTTP server | `http.request.method`, `url.scheme`, `http.route` if matched, `http.response.status_code`, `server.address`, `server.port`, `error.type` on failure |
-| `http.server.active_requests` | UpDownCounter | `{request}` | HTTP server | `http.request.method`, `url.scheme`, `server.address`, `server.port` |
+| `db.client.operation.duration` | Histogram | `s` | DBAL connection | `db.system.name`, `db.namespace`, `server.address`, `server.port`, `db.operation.name`, `db.collection.name` (when the statement works on one table), `db.query.summary`, `error.type` and `db.response.status_code` on failure |
+| `http.server.request.duration` | Histogram | `s` | HTTP server | `http.request.method`, `url.scheme`, `http.route` if matched, `http.response.status_code`, `network.protocol.version`, `error.type` on failure |
+| `http.server.active_requests` | UpDownCounter | `{request}` | HTTP server | `http.request.method`, `url.scheme` |
 | `http.server.request.body.size` | Histogram | `By` | HTTP server | Same as duration (emitted when `Content-Length` is set) |
 | `http.server.response.body.size` | Histogram | `By` | HTTP server | Same as duration (emitted when `Content-Length` is set) |
 
-Names and attributes follow OTel semantic conventions ([messaging](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-metrics/), [database](https://opentelemetry.io/docs/specs/semconv/database/database-metrics/), [HTTP](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/)). `http.server.request.duration` and `error.type` are Stable; the rest are Development.
+Names and attributes follow OTel semantic conventions ([messaging](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-metrics/), [database](https://opentelemetry.io/docs/specs/semconv/database/database-metrics/), [HTTP](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/)). `http.server.request.duration`, `http.client.request.duration`, `db.client.operation.duration` and `error.type` are Stable; the rest are Development. Messaging metrics carry `messaging.system.name`, the name since semantic conventions 1.45, next to `messaging.system`.
 
-- **HTTP server** — only main requests are measured; sub-requests are covered by the main duration. Service identity comes from the OTel resource (`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`), not from metric name prefixing.
-- **Messenger** — `excluded_queues` matches the transport name on both sides (`ReceivedStamp::getTransportName()` on consume, `SentStamp::getSenderAlias()` on dispatch). A dispatched envelope landing on multiple transports emits one point per non-excluded transport. The middleware goes on the default bus; `all_buses: true` puts it on every bus.
-- **DBAL** — records duration for `Connection::query()`/`exec()`, prepared `Statement::execute()`, and transaction control methods. SQL text is **never** recorded — only the leading keyword (`db.operation.name`) and the primary table when extractable (`db.collection.name`).
+- **HTTP server** — only main requests are measured; sub-requests are covered by the main duration. The duration ends when the response is sent, so it includes the body of a streamed one, like the request span. `server.address` and `server.port` are left out on purpose: they come from the `Host` header, which the client controls. Service identity comes from the OTel resource (`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`), not from metric name prefixing.
+- **Messenger** — `excluded_queues` matches the transport name on both sides (`ReceivedStamp::getTransportName()` on consume, `SentStamp::getSenderAlias()` on dispatch). A dispatched envelope landing on multiple transports emits one point per non-excluded transport. The middleware goes on the default bus; `all_buses: true` puts it on every bus. Messages of a batch handler are counted one by one, when the handler acknowledges or rejects them.
+- **DBAL** — records duration for `Connection::query()`/`exec()`, prepared `Statement::execute()`, and transaction control methods. A connection or a `prepare()` that fails is recorded too. SQL text is **never** recorded — only its operations and tables (`db.query.summary`, such as `SELECT orders customers`).
 
 ## HTTP Client (outgoing requests)
 
@@ -54,6 +56,22 @@ Guzzle clients and decorated PSR-18 clients record the same three instruments wi
 | `messaging.client.sent.messages` | Counter | `{message}` | Development | Same as duration |
 
 Decoration sits inside `TraceableTransports` so metric points record while the trace span is still active — backends that support exemplars can link directly from a metric data point to the corresponding trace.
+
+## Symfony AI
+
+`metrics.ai.enabled: true`, with `symfony/ai-bundle` 1.0. Names follow the [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) 0.1.0, which are in development.
+
+| Instrument | Kind | Unit | Source |
+|---|---|---|---|
+| `gen_ai.client.inference.duration` | Histogram | `s` | Model call, until the last chunk of a streamed answer |
+| `gen_ai.client.inference.time_to_first_chunk` | Histogram | `s` | Streamed answers |
+| `gen_ai.client.inference.operation.input_tokens`, `….output_tokens` | Histogram | `{token}` | Tokens per model call |
+| `gen_ai.client.inference.usage.input_tokens`, `….output_tokens`, `….cache_read.input_tokens`, `….cache_write.input_tokens`, `….reasoning.output_tokens` | Counter | `{token}` | Tokens in total, for cost |
+| `gen_ai.client.embeddings.duration`, `gen_ai.client.embeddings.operation.input_tokens` | Histogram | `s`, `{token}` | Embeddings |
+| `gen_ai.invoke_agent.duration` | Histogram | `s` | Agent, all its model calls and tools included |
+| `gen_ai.execute_tool.duration` | Histogram | `s` | Tool |
+
+Model calls carry `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` and `gen_ai.response.model`, agents and tools their name, and failures `error.type`. `gen_ai.token.modality` is `unknown`, since Symfony AI does not pass on how many tokens were text, image or audio.
 
 ## When Measurements Are Exported
 

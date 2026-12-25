@@ -6,9 +6,7 @@ namespace Traceway\OpenTelemetryBundle\HttpClient;
 
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use OpenTelemetry\SemConv\Attributes\HttpAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
 use OpenTelemetry\SemConv\Attributes\UrlAttributes;
@@ -19,8 +17,9 @@ use Symfony\Contracts\HttpClient\ResponseStreamInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestTracer;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlParts;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
@@ -45,12 +44,18 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
     private ?string $baseUri = null;
 
     /**
-     * @param string[] $excludedHosts Hostnames to skip tracing for (e.g. OTLP collector)
+     * @param string[] $excludedHosts           Hostnames to skip tracing for (e.g. OTLP collector)
+     * @param string[] $capturedRequestHeaders  Request headers to record as http.request.header.*
+     * @param string[] $capturedResponseHeaders Response headers to record as http.response.header.*
+     * @param string[] $propagateTo             Hosts that receive the trace context; none means every host
      */
     public function __construct(
         private HttpClientInterface $client,
         private readonly string $tracerName = 'opentelemetry-symfony',
         array $excludedHosts = [],
+        private readonly array $capturedRequestHeaders = [],
+        private readonly array $capturedResponseHeaders = [],
+        private readonly array $propagateTo = [],
     ) {
         $this->excludedHosts = array_map('strtolower', array_values($excludedHosts));
     }
@@ -60,7 +65,7 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
      */
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
-        if (!$this->isEnabled() || $this->inFlight || $this->isExcluded($url) || true === Context::getCurrent()->get(RequestTracer::inFlightKey())) {
+        if (!$this->isEnabled() || $this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestTracer::inFlightKey())) {
             return $this->client->request($method, $url, $options);
         }
 
@@ -83,6 +88,11 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
             ->setSpanKind(SpanKind::KIND_CLIENT)
             ->setAttribute(HttpAttributes::HTTP_REQUEST_METHOD, $normalizedMethod)
             ->setAttribute(UrlAttributes::URL_FULL, UrlSanitizer::sanitizeUrl($attributeUrl));
+
+        if ([] !== $this->capturedRequestHeaders && \is_array($options['headers'] ?? null)) {
+            $headers = self::headersByName($options['headers']);
+            $spanBuilder->setAttributes(CapturedHeaders::attributes(CapturedHeaders::REQUEST, array_values($this->capturedRequestHeaders), static fn (string $name): array => CapturedHeaders::fromArray($headers, $name)));
+        }
 
         if ($normalizedMethod !== $method) {
             $spanBuilder->setAttribute(HttpAttributes::HTTP_REQUEST_METHOD_ORIGINAL, $method);
@@ -111,10 +121,10 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
         $span = $spanBuilder->setParent($parent)->startSpan();
         $context = $span->storeInContext($parent);
 
-        if (!isset($options['headers'])) {
-            $options['headers'] = [];
+        if (self::isPropagatedTo(\is_array($parsedUrl) ? $parsedUrl['host'] ?? '' : '', array_values($this->propagateTo))) {
+            $options['headers'] ??= [];
+            Globals::propagator()->inject($options['headers'], HeadersPropagationSetter::instance(), $context);
         }
-        Globals::propagator()->inject($options['headers'], HeadersPropagationSetter::instance(), $context);
 
         $scope = $context->activate();
         $this->inFlight = true;
@@ -123,9 +133,7 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
             try {
                 $response = $this->client->request($method, $url, $options);
             } catch (\Throwable $e) {
-                $span->recordException($e);
-                $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
-                $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+                SpanFailure::record($span, $e);
                 $span->end();
 
                 throw $e;
@@ -136,7 +144,31 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
         }
 
         // Base-derived attributes are a fallback; the effective URL still refines them at finalize.
-        return new TracedResponse($response, $span, $hadHost);
+        return new TracedResponse($response, $span, $hadHost, array_values($this->capturedResponseHeaders));
+    }
+
+    /**
+     * The "headers" option holds name => value(s) pairs, "Name: value" lines, or both.
+     *
+     * @param array<mixed> $headers
+     *
+     * @return array<string, list<mixed>>
+     */
+    private static function headersByName(array $headers): array
+    {
+        $byName = [];
+        foreach ($headers as $name => $value) {
+            foreach (\is_array($value) ? $value : [$value] as $line) {
+                if (\is_string($name)) {
+                    $byName[strtolower($name)][] = $line;
+                } elseif (\is_string($line) && str_contains($line, ':')) {
+                    [$lineName, $lineValue] = explode(':', $line, 2);
+                    $byName[strtolower(trim($lineName))][] = trim($lineValue);
+                }
+            }
+        }
+
+        return $byName;
     }
 
     public function stream(ResponseInterface|iterable $responses, ?float $timeout = null): ResponseStreamInterface
@@ -164,7 +196,7 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
                 $traced = $tracedMap[$response];
                 if ($traced instanceof TracedResponse) {
                     try {
-                        if ($chunk->isLast()) {
+                        if (StreamedChunk::isLast($chunk)) {
                             $traced->finalizeFromStream();
                         }
                     } catch (\Throwable $e) {

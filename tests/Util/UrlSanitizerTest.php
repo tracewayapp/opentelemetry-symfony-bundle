@@ -104,4 +104,15 @@ final class UrlSanitizerTest extends TestCase
             UrlSanitizer::sanitizeUrl('https://example.com/search?email=a@b.com'),
         );
     }
+
+    public function testConfiguredParametersAreRedactedWhateverTheirCase(): void
+    {
+        UrlSanitizer::redactAlso(['api_key']);
+
+        try {
+            self::assertSame('a=1&API_Key=REDACTED&sig=REDACTED', UrlSanitizer::sanitizeQuery('a=1&API_Key=k&sig=s'));
+        } finally {
+            UrlSanitizer::redactAlso([]);
+        }
+    }
 }

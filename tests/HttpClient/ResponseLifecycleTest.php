@@ -82,25 +82,99 @@ final class ResponseLifecycleTest extends TestCase
         self::assertSame(202, $this->onlyDurationPoint()['http.response.status_code']);
     }
 
-    public function testResponseDroppedBeforeAnythingArrivedHasNoStatus(): void
+    public function testUnreadResponseIsRecordedWithTheOutcomeSymfonyWaitedFor(): void
     {
         $client = $this->client(new MockResponse('x', ['http_code' => 201]));
 
         $response = $client->request('GET', 'https://api.example.com/abandoned');
         unset($response);
-        gc_collect_cycles();
 
-        self::assertArrayNotHasKey('http.response.status_code', $this->onlySpan()['attributes'], 'nothing was received, so no status is invented');
+        self::assertSame(201, $this->onlySpan()['attributes']['http.response.status_code']);
+        self::assertSame(201, $this->onlyDurationPoint()['http.response.status_code']);
     }
 
-    public function testCancelRecordsCancelledOnSpanAndMeasurement(): void
+    public function testUnreadFailureIsRecordedAndStillThrown(): void
+    {
+        $client = $this->client(new MockResponse('', ['http_code' => 500]));
+
+        try {
+            $client->request('POST', 'https://api.example.com/fire-and-forget');
+            self::fail('Symfony reports the failure of a response nobody read');
+        } catch (ServerException) {
+        }
+
+        self::assertSame(500, $this->onlySpan()['attributes']['http.response.status_code']);
+        self::assertSame(StatusCode::STATUS_ERROR, $this->onlySpan()['status']);
+        self::assertSame(500, $this->onlyDurationPoint()['http.response.status_code']);
+    }
+
+    public function testIdleTimeoutsWhileStreamingAreNoFailure(): void
+    {
+        $client = $this->client(new MockResponse((static function (): \Generator {
+            yield 'a';
+            yield '';
+            yield 'b';
+        })(), ['http_code' => 200]));
+
+        $response = $client->request('GET', 'https://api.example.com/sse');
+        $body = '';
+        $timeouts = 0;
+        $isDone = false;
+        while (!$isDone) {
+            foreach ($client->stream($response) as $chunk) {
+                if ($chunk->isTimeout()) {
+                    ++$timeouts;
+                    continue;
+                }
+                $body .= $chunk->getContent();
+                $isDone = $chunk->isLast();
+            }
+        }
+
+        self::assertSame(['ab', 1], [$body, $timeouts]);
+        self::assertSame(StatusCode::STATUS_UNSET, $this->onlySpan()['status']);
+        self::assertArrayNotHasKey('error.type', $this->onlySpan()['attributes']);
+        self::assertArrayNotHasKey('error.type', $this->onlyDurationPoint());
+    }
+
+    public function testATransportErrorTheApplicationNeverLookedAtIsStillThrown(): void
+    {
+        $client = $this->client(new MockResponse([new \RuntimeException('connection refused')]));
+        $response = $client->request('GET', 'https://api.example.com/t');
+
+        try {
+            foreach ($client->stream($response) as $chunk) {
+                unset($chunk);
+            }
+            self::fail('without the decorators this loop throws');
+        } catch (TransportException) {
+        }
+
+        self::assertSame(StatusCode::STATUS_ERROR, $this->onlySpan()['status']);
+    }
+
+    public function testCancellationIsNoError(): void
     {
         $client = $this->client(new MockResponse('body', ['http_code' => 200]));
 
         $client->request('GET', 'https://api.example.com/c')->cancel();
 
-        self::assertSame('cancelled', $this->onlySpan()['attributes']['error.type']);
-        self::assertSame('cancelled', $this->onlyDurationPoint()['error.type']);
+        self::assertSame(StatusCode::STATUS_UNSET, $this->onlySpan()['status']);
+        self::assertArrayNotHasKey('error.type', $this->onlySpan()['attributes']);
+        self::assertArrayNotHasKey('error.type', $this->onlyDurationPoint());
+    }
+
+    public function testConfiguredHeadersAreCaptured(): void
+    {
+        $client = new TraceableHttpClient(new MockHttpClient(new MockResponse('', ['response_headers' => ['X-Request-Id' => 'r1']])), 'test', [], ['X-Tenant', 'Authorization', 'Accept'], ['X-Request-Id']);
+
+        $client->request('GET', 'https://api.example.com/', ['headers' => ['X-Tenant' => 'acme', 'Authorization' => 'Bearer secret', 'Accept: text/plain']])->getStatusCode();
+
+        $attributes = $this->onlySpan()['attributes'];
+        self::assertSame(['acme'], $attributes['http.request.header.x-tenant']);
+        self::assertSame(['REDACTED'], $attributes['http.request.header.authorization']);
+        self::assertSame(['text/plain'], $attributes['http.request.header.accept']);
+        self::assertSame(['r1'], $attributes['http.response.header.x-request-id']);
     }
 
     public function testTransportErrorAfterTheHeadersKeepsTheReceivedStatus(): void

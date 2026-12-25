@@ -121,7 +121,7 @@ final class WorkerSoakTest extends TestCase
                 $this->metricExporter->collect(true);
             }
 
-            if (self::WARMUP === $i || self::WARMUP + self::MEASURED === $i) {
+            if ($i >= self::WARMUP && 0 === ($i - self::WARMUP) % (self::MEASURED / 2)) {
                 gc_collect_cycles();
                 $memory[] = memory_get_usage();
             }
@@ -134,7 +134,8 @@ final class WorkerSoakTest extends TestCase
         self::assertSame(1.0, $perRequest('messaging.client.sent.messages'));
         self::assertSame(1.0, $perRequest('messaging.client.consumed.messages'));
 
-        $growth = ($memory[1] - $memory[0]) / self::MEASURED;
+        // A leak grows in both halves; PHP doubling one of its internal tables shows in one.
+        $growth = min($memory[1] - $memory[0], $memory[2] - $memory[1]) / (self::MEASURED / 2);
         self::assertLessThanOrEqual(self::MAX_GROWTH_BYTES_PER_REQUEST, $growth, \sprintf('memory grew %.1f bytes per request after warm-up', $growth));
     }
 

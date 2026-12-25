@@ -11,6 +11,8 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\Promise;
+use GuzzleHttp\Promise\Utils;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\TransferStats;
@@ -20,6 +22,7 @@ use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Traceway\OpenTelemetryBundle\HttpClient\Guzzle\OpenTelemetryMiddleware;
+use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestMeter;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class OpenTelemetryMiddlewareTest extends TestCase
@@ -289,5 +292,34 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         $stack->push(new OpenTelemetryMiddleware('test'), OpenTelemetryMiddleware::NAME);
 
         return $stack;
+    }
+
+    public function testCancelledRequestEndsItsSpanWithoutAnError(): void
+    {
+        $stack = new HandlerStack(static fn (): Promise => new Promise());
+        $stack->push(new OpenTelemetryMiddleware('test', meter: new RequestMeter('test')));
+        $promise = (new Client(['handler' => $stack]))->getAsync('https://api.example.com/slow');
+
+        $promise->cancel();
+        Utils::queue()->run();
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(1, $spans);
+        self::assertSame(StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
+        self::assertNull($spans[0]->getAttributes()->get('error.type'));
+        self::assertSame(1, [...$this->collectMetrics()['http.client.request.duration']->data->dataPoints][0]->count);
+    }
+
+    public function testConfiguredHeadersAreCaptured(): void
+    {
+        $this->mock->append(new Response(200, ['X-Request-Id' => 'r1']));
+        $stack = new HandlerStack($this->mock);
+        $stack->push(new OpenTelemetryMiddleware('test', capturedRequestHeaders: ['X-Tenant'], capturedResponseHeaders: ['X-Request-Id']));
+
+        (new Client(['handler' => $stack]))->get('https://api.example.com/', ['headers' => ['X-Tenant' => 'acme']]);
+
+        $attributes = $this->exporter->getSpans()[0]->getAttributes();
+        self::assertSame(['acme'], $attributes->get('http.request.header.x-tenant'));
+        self::assertSame(['r1'], $attributes->get('http.response.header.x-request-id'));
     }
 }

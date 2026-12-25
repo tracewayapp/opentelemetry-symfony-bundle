@@ -12,11 +12,13 @@ use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\TransferStats;
+use OpenTelemetry\API\Baggage\Baggage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Symfony\Component\HttpClient\Exception\ClientException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpClient\Retry\GenericRetryStrategy;
@@ -25,6 +27,7 @@ use Traceway\OpenTelemetryBundle\HttpClient\Guzzle\OpenTelemetryMiddleware;
 use Traceway\OpenTelemetryBundle\HttpClient\MeteredHttpClient;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\InstrumentedPsr18Client;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestMeter;
+use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestTracer;
 use Traceway\OpenTelemetryBundle\HttpClient\ResendCountingHttpClient;
 use Traceway\OpenTelemetryBundle\HttpClient\TraceableHttpClient;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
@@ -220,5 +223,81 @@ final class ClientParityTest extends TestCase
             'attributes' => $attributes,
             'metrics' => $metrics,
         ];
+    }
+
+    public function testTraceContextOnlyGoesToTheConfiguredHosts(): void
+    {
+        $sent = [];
+        $client = new TraceableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sent): MockResponse {
+            $sent['symfony '.parse_url($url, \PHP_URL_HOST)] = isset($options['normalized_headers']['traceparent']);
+
+            return new MockResponse();
+        }), 'test', propagateTo: ['partner.test', '.example.com']);
+        $tracer = new RequestTracer('test', propagateTo: ['partner.test', '.example.com']);
+
+        foreach (['partner.test', 'api.example.com', 'example.com', 'evil-example.com', 'other.test'] as $host) {
+            $client->request('GET', 'https://'.$host.'/')->getStatusCode();
+            [$span, $request] = $tracer->start(new Request('GET', 'https://'.$host.'/'));
+            $sent['psr '.$host] = $request->hasHeader('traceparent');
+            $span->end();
+        }
+
+        foreach (['symfony', 'psr'] as $family) {
+            self::assertTrue($sent[$family.' partner.test']);
+            self::assertTrue($sent[$family.' api.example.com']);
+            self::assertTrue($sent[$family.' example.com']);
+            self::assertFalse($sent[$family.' evil-example.com']);
+            self::assertFalse($sent[$family.' other.test']);
+        }
+    }
+
+    public function testIncomingBaggageCannotBreakOutgoingRequests(): void
+    {
+        $scope = Baggage::getBuilder()->set("a\r\nb", '1')->build()->activate();
+
+        try {
+            $client = new TraceableHttpClient(new MockHttpClient(static fn (string $method, string $url, array $options): MockResponse => new MockResponse($options['normalized_headers']['traceparent'][0] ?? '')), 'test');
+            [$span, $request] = (new RequestTracer('test'))->start(new Request('GET', 'https://example.com/'));
+            $span->end();
+
+            self::assertStringStartsWith('traceparent: 00-', $client->request('GET', 'https://example.com/')->getContent());
+            self::assertTrue($request->hasHeader('traceparent'));
+            self::assertFalse($request->hasHeader('baggage'));
+        } finally {
+            $scope->detach();
+        }
+    }
+
+    public function testExceptionTextIsRedactedLikeTheUrl(): void
+    {
+        $client = new TraceableHttpClient(new MockHttpClient(static fn (): MockResponse => new MockResponse('', ['http_code' => 404])), 'test');
+
+        try {
+            $client->request('GET', 'https://user:hunter2@example.com/?X-Amz-Signature=S3cr3t')->getContent();
+            self::fail('A 404 is thrown.');
+        } catch (ClientException) {
+        }
+
+        $span = $this->exporter->getSpans()[0];
+        $recorded = json_encode([$span->getStatus()->getDescription(), $span->getEvents()[0]->getAttributes()->toArray(), $span->getAttributes()->toArray()], \JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('REDACTED', $span->getStatus()->getDescription());
+        self::assertStringNotContainsString('hunter2', $recorded);
+        self::assertStringNotContainsString('S3cr3t', $recorded);
+    }
+
+    public function testExcludedHostIsRecognisedBehindABaseUri(): void
+    {
+        $sent = [];
+        $mock = new MockHttpClient(static function (string $method, string $url, array $options) use (&$sent): MockResponse {
+            $sent[] = isset($options['normalized_headers']['traceparent']);
+
+            return new MockResponse();
+        });
+        $client = new TraceableHttpClient($mock, 'test', ['internal.test']);
+        $client->request('GET', '/a', ['base_uri' => 'https://internal.test'])->getStatusCode();
+        $client->withOptions(['base_uri' => 'https://internal.test'])->request('GET', '/b')->getStatusCode();
+
+        self::assertSame([false, false], $sent);
+        self::assertCount(0, $this->exporter->getSpans());
     }
 }

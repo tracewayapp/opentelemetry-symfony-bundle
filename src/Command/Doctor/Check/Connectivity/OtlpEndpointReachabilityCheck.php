@@ -10,9 +10,10 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface
+final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkEnvironmentCheckInterface
 {
     public function __construct(
         private readonly ?HttpClientInterface $httpClient = null,
@@ -51,26 +52,22 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface
             );
         }
 
-        $endpoint = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT')
-            ?? $context->env->get('OTEL_EXPORTER_OTLP_ENDPOINT');
-
-        if (null === $endpoint) {
-            return CheckResult::skipped(
-                $this->name(),
-                'No OTLP endpoint configured (otlp_endpoint_configured will already have errored)',
-            );
-        }
-
         $protocol = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL')
             ?? $context->env->get('OTEL_EXPORTER_OTLP_PROTOCOL')
             ?? 'http/protobuf';
 
-        // gRPC servers reject HTTP/1.1, so a HEAD probe would report a healthy collector as down.
-        if ('grpc' === $protocol && null === $this->httpClient) {
+        $specificEndpoint = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT');
+        $endpoint = $specificEndpoint
+            ?? $context->env->get('OTEL_EXPORTER_OTLP_ENDPOINT')
+            ?? ('grpc' === $protocol ? 'http://localhost:4317' : 'http://localhost:4318');
+
+        // gRPC servers reject HTTP/1.1, so an HTTP probe would report a healthy collector as down.
+        if ('grpc' === $protocol) {
             return $this->probeTcp($endpoint, $context->networkTimeoutSeconds);
         }
 
-        $probeUrl = $this->normalizeForProbe($endpoint, $protocol);
+        // As the exporter does it: the signal's own endpoint is complete, the generic one gets the path of the signal.
+        $probeUrl = $specificEndpoint ?? rtrim($endpoint, '/').'/v1/traces';
 
         $client = $this->httpClient ?? HttpClient::create([
             'timeout' => $context->networkTimeoutSeconds,
@@ -79,23 +76,19 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface
 
         $started = microtime(true);
         try {
-            $response = $client->request('HEAD', $probeUrl, [
+            // An export without spans: valid, stored by nobody, and answered as a real one would be.
+            $isJson = 'http/json' === $protocol;
+            $response = $client->request('POST', $probeUrl, [
+                'headers' => ['Content-Type' => $isJson ? 'application/json' : 'application/x-protobuf'] + $this->configuredHeaders($context),
+                'body' => $isJson ? '{"resourceSpans":[]}' : '',
                 'timeout' => $context->networkTimeoutSeconds,
                 'max_duration' => $context->networkTimeoutSeconds,
+                'max_redirects' => 0,
             ]);
             $statusCode = $response->getStatusCode();
             $elapsed = (int) round((microtime(true) - $started) * 1000);
 
-            return CheckResult::ok(
-                $this->name(),
-                \sprintf('OTLP endpoint reachable (HTTP %d, %dms)', $statusCode, $elapsed),
-                [
-                    'endpoint' => $endpoint,
-                    'probe_url' => $probeUrl,
-                    'status_code' => $statusCode,
-                    'elapsed_ms' => $elapsed,
-                ],
-            );
+            return $this->interpret($statusCode, $elapsed, $endpoint, $probeUrl);
         } catch (TransportExceptionInterface $e) {
             return CheckResult::error(
                 $this->name(),
@@ -110,14 +103,39 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface
         }
     }
 
-    /** gRPC endpoints are bare host:port; synthesize http:// scheme for the HEAD probe. */
-    private function normalizeForProbe(string $endpoint, string $protocol): string
+    private function interpret(int $statusCode, int $elapsed, string $endpoint, string $probeUrl): CheckResult
     {
-        if ('grpc' === $protocol && !str_contains($endpoint, '://')) {
-            return 'http://'.$endpoint;
+        $details = ['endpoint' => $endpoint, 'probe_url' => $probeUrl, 'status_code' => $statusCode, 'elapsed_ms' => $elapsed];
+
+        if ($statusCode >= 200 && $statusCode < 300) {
+            return CheckResult::ok($this->name(), \sprintf('OTLP endpoint accepts exports (HTTP %d, %dms)', $statusCode, $elapsed), $details);
         }
 
-        return $endpoint;
+        $message = \sprintf('OTLP endpoint answered HTTP %d', $statusCode);
+
+        return match (true) {
+            401 === $statusCode, 403 === $statusCode => CheckResult::error($this->name(), $message.' — exports are refused', 'Check the credentials in OTEL_EXPORTER_OTLP_HEADERS (or open_telemetry.sdk.exporter_otlp_headers).', $details),
+            404 === $statusCode, 405 === $statusCode => CheckResult::error($this->name(), \sprintf('%s — no OTLP receiver at %s', $message, $probeUrl), 'OTEL_EXPORTER_OTLP_ENDPOINT is the base URL, to which the SDK adds /v1/traces; OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is used as it is.', $details),
+            415 === $statusCode => CheckResult::error($this->name(), $message.' — the protocol is not supported', 'Try another OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf or http/json.', $details),
+            $statusCode >= 300 && $statusCode < 400 => CheckResult::error($this->name(), $message.' — the SDK does not follow redirects', 'Point OTEL_EXPORTER_OTLP_ENDPOINT at the final URL.', $details),
+            default => CheckResult::warning($this->name(), $message.' to an empty export', 'The endpoint is reachable, but real exports may fail as well. Check the logs of the collector or backend.', $details),
+        };
+    }
+
+    /** @return array<string, string> */
+    private function configuredHeaders(CheckContext $context): array
+    {
+        $configured = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? $context->env->get('OTEL_EXPORTER_OTLP_HEADERS') ?? '';
+
+        $headers = [];
+        foreach (explode(',', $configured) as $pair) {
+            [$name, $value] = explode('=', $pair, 2) + [1 => ''];
+            if ('' !== trim($name)) {
+                $headers[trim($name)] = rawurldecode(trim($value));
+            }
+        }
+
+        return $headers;
     }
 
     private function probeTcp(string $endpoint, float $timeoutSeconds): CheckResult

@@ -4,18 +4,21 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 
-use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
-use OpenTelemetry\Context\ScopeInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
+use Symfony\Component\Messenger\Message\RedispatchMessage;
 use Symfony\Component\Scheduler\Event\FailureEvent;
 use Symfony\Component\Scheduler\Event\PostRunEvent;
 use Symfony\Component\Scheduler\Event\PreRunEvent;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Messenger\ScheduledRun;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Automatic Symfony Scheduler instrumentation.
@@ -42,8 +45,13 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
 {
     use TracerAwareTrait;
 
-    /** @var \SplObjectStorage<object, array{SpanInterface, ScopeInterface}> */
+    /** @var \SplObjectStorage<object, OpenSpan> */
     private \SplObjectStorage $spans;
+
+    /** Transport the message being handled came from; null outside a worker. */
+    private ?string $receiverName = null;
+
+    private bool $isForwarded = false;
 
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
@@ -63,7 +71,15 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             ],
             PostRunEvent::class => [['onPostRun', 0]],
             FailureEvent::class => [['onFailure', 0]],
+            // Ahead of Scheduler's own listener, which dispatches the events above from this one.
+            WorkerMessageReceivedEvent::class => [['onMessageReceived', 256]],
         ];
+    }
+
+    public function onMessageReceived(WorkerMessageReceivedEvent $event): void
+    {
+        $this->receiverName = $event->getReceiverName();
+        $this->isForwarded = ScheduledRun::isForwarded($event->getEnvelope());
     }
 
     public function onPreRun(PreRunEvent $event): void
@@ -76,24 +92,28 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
         $context = $event->getMessageContext();
         $messageClass = $message::class;
 
+        // Redispatched to another transport, a scheduled message is traced there as any other, under the run that sent it.
+        if (null !== $this->receiverName && !ScheduledRun::isScheduleTransport($this->receiverName, $context->name)) {
+            return;
+        }
+
         // RecurringMessage reuses the same instance; close any stale entry before overwriting.
         if ($this->spans->offsetExists($message)) {
-            [$staleSpan, $staleScope] = $this->spans[$message];
-            $this->spans->offsetUnset($message);
-            $staleSpan->end();
-            @$staleScope->detach();
+            $this->spans[$message]->end();
         }
 
         $builder = $this->getTracer()
-            ->spanBuilder(\sprintf('process %s', ClassName::short($messageClass)))
+            ->spanBuilder(\sprintf('%s %s', $this->isForwarded || $message instanceof RedispatchMessage ? 'redispatch' : 'process', ScheduledRun::taskName($message)))
             ->setSpanKind(SpanKind::KIND_CONSUMER)
             ->setAttribute('messaging.system', 'symfony_scheduler')
+            ->setAttribute('messaging.system.name', 'symfony_scheduler')
             ->setAttribute('messaging.operation.name', 'process')
             ->setAttribute('messaging.operation.type', 'process')
             ->setAttribute('messaging.message.id', $context->id)
             ->setAttribute('messaging.message.class', $messageClass)
             ->setAttribute('messaging.destination.name', $context->name)
             ->setAttribute('scheduler.schedule.name', $context->name)
+            ->setAttribute('scheduler.task.name', ScheduledRun::taskName($message))
             ->setAttribute('scheduler.trigger.type', ClassName::short($context->trigger::class))
             ->setAttribute('scheduler.trigger.expression', (string) $context->trigger)
             ->setAttribute('scheduler.triggered_at', $context->triggeredAt->format(\DateTimeInterface::ATOM));
@@ -103,9 +123,7 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
         }
 
         $span = $builder->startSpan();
-        $scope = $span->activate();
-
-        $this->spans[$message] = [$span, $scope];
+        $this->spans[$message] = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
     }
 
     public function onPreRunLate(PreRunEvent $event): void
@@ -119,12 +137,11 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             return;
         }
 
-        [$span, $scope] = $this->spans[$message];
+        $open = $this->spans[$message];
         $this->spans->offsetUnset($message);
 
-        $span->setAttribute('scheduler.cancelled', true);
-        $scope->detach();
-        $span->end();
+        $open->span->setAttribute('scheduler.cancelled', true);
+        $open->end();
     }
 
     public function onPostRun(PostRunEvent $event): void
@@ -134,11 +151,10 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             return;
         }
 
-        [$span, $scope] = $this->spans[$message];
+        $open = $this->spans[$message];
         $this->spans->offsetUnset($message);
 
-        $scope->detach();
-        $span->end();
+        $open->end();
     }
 
     public function onFailure(FailureEvent $event): void
@@ -148,43 +164,30 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             return;
         }
 
-        [$span, $scope] = $this->spans[$message];
+        $open = $this->spans[$message];
         $this->spans->offsetUnset($message);
 
         $error = $event->getError();
-        $span->recordException($error);
-        $span->setAttribute('error.type', ErrorTypeResolver::resolve($error));
+        $commandLines = ScheduledRun::commandLines($message);
+        SpanFailure::recordException($open->span, $error, $commandLines);
+        $open->span->setAttribute('error.type', ErrorTypeResolver::resolve($error));
 
         if (!$event->shouldIgnore()) {
-            $span->setStatus(StatusCode::STATUS_ERROR, $error->getMessage());
+            SpanFailure::mark($open->span, $error, $commandLines);
         }
 
-        $scope->detach();
-        $span->end();
+        $open->end();
     }
 
     public function __destruct()
     {
-        $this->drainSpans(suppressScopeNotice: true);
+        OpenSpan::drain($this);
     }
 
     public function reset(): void
     {
-        $this->drainSpans();
-        $this->resetTracer();
-    }
-
-    private function drainSpans(bool $suppressScopeNotice = false): void
-    {
-        foreach ($this->spans as $message) {
-            [$span, $scope] = $this->spans[$message];
-            if ($suppressScopeNotice) {
-                @$scope->detach();
-            } else {
-                $scope->detach();
-            }
-            $span->end();
-        }
+        OpenSpan::drain($this);
         $this->spans = new \SplObjectStorage();
+        $this->resetTracer();
     }
 }

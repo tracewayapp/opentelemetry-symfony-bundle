@@ -147,6 +147,22 @@ final class RequestMeter
         }
     }
 
+    /**
+     * Semconv: a cancellation is no error.
+     *
+     * @param array{start: int|float, attributes: array<non-empty-string, string|int>, requestBodySize: ?int} $state
+     */
+    public function recordCancellation(array $state): void
+    {
+        try {
+            $attributes = $state['attributes'];
+            ksort($attributes);
+
+            $this->record($state, $attributes);
+        } catch (\Throwable) {
+        }
+    }
+
     public function reset(): void
     {
         $this->resetMeter();

@@ -32,4 +32,24 @@ trait MeteredDbalTrait
             $this->recorder->record($sql, $start, $exception);
         }
     }
+
+    /**
+     * @template T
+     *
+     * @param \Closure(): T $op
+     *
+     * @return T
+     */
+    private function meteredOnFailure(string $sql, \Closure $op): mixed
+    {
+        $start = hrtime(true);
+
+        try {
+            return $op();
+        } catch (\Throwable $e) {
+            $this->recorder->record($sql, $start, $e);
+
+            throw $e;
+        }
+    }
 }

@@ -7,6 +7,8 @@ namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 use OpenTelemetry\API\Metrics\HistogramInterface;
 use OpenTelemetry\API\Metrics\MeterInterface;
 use OpenTelemetry\API\Metrics\UpDownCounterInterface;
+use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use OpenTelemetry\SemConv\Attributes\HttpAttributes;
 use OpenTelemetry\SemConv\Attributes\NetworkAttributes;
@@ -22,6 +24,7 @@ use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MeterAwareTrait;
+use Traceway\OpenTelemetryBundle\Instrumentation\WhenFreed;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
 use Traceway\OpenTelemetryBundle\Routing\RouteTemplateResolver;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -64,12 +67,19 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
     private ?HistogramInterface $requestBodySize = null;
     private ?HistogramInterface $responseBodySize = null;
 
-    /** @var \WeakMap<Request, array{start: int|float, active?: int, recorded?: bool, route?: string, exception?: \Throwable}> */
-    private \WeakMap $requestData;
+    /** @var \WeakMap<Request, array{int, WhenFreed}> */
+    private \WeakMap $tokens;
 
-    /** @var array<int, array<non-empty-string, string|int>> held strongly so reset() can decrement requests a worker freed before they finished */
-    private array $countedActive = [];
-    private int $nextActiveToken = 0;
+    /**
+     * Held strongly, so requests a worker freed before kernel.terminate can still be finished.
+     *
+     * @var array<int, array{start: int|float, active: array<non-empty-string, string|int>, route?: string, exception?: \Throwable, response?: array{attributes: array<non-empty-string, string|int>, requestSize: ?int, responseSize: ?int, at: int|float, context: ContextInterface}}>
+     */
+    private array $measurements = [];
+    private int $nextToken = 0;
+
+    /** @var \WeakMap<self, true>|null */
+    private static ?\WeakMap $instances = null;
 
     private readonly RouteTemplateResolver $routeTemplateResolver;
 
@@ -83,7 +93,7 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
         private readonly int $errorStatusThreshold = 500,
     ) {
         $this->excludedPaths = array_values($excludedPaths);
-        $this->requestData = new \WeakMap();
+        $this->tokens = new \WeakMap();
         $this->routeTemplateResolver = $routeTemplateResolver ?? new RouteTemplateResolver();
     }
 
@@ -100,8 +110,8 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
             KernelEvents::EXCEPTION => ['onException', 0],
             KernelEvents::RESPONSE => ['onResponse', -256],
             KernelEvents::FINISH_REQUEST => ['onFinishRequest', -512],
-            // Ahead of OtelMetricsFlushSubscriber at -1024, so the fallback is exported with its own request.
-            KernelEvents::TERMINATE => ['onTerminate', -1000],
+            // First in line, like the end of the request span: the response is sent, and terminate work is not part of the request.
+            KernelEvents::TERMINATE => ['onTerminate', 1024],
         ];
     }
 
@@ -116,16 +126,21 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
             return;
         }
 
-        $data = ['start' => hrtime(true)];
-        try {
-            $attributes = $this->baseAttributes($request);
-            $this->getActiveRequestsCounter()->add(1, $attributes);
-            $data['active'] = $this->nextActiveToken;
-            $this->countedActive[$this->nextActiveToken++] = $attributes;
-        } catch (\Throwable) {
-        }
+        $token = $this->nextToken++;
+        $this->tokens[$request] = [$token, new WhenFreed(self::finisher(\WeakReference::create($this), $token))];
+        $this->measurements[$token] = ['start' => $this->startOf($request), 'active' => $this->baseAttributes($request)];
+        self::finishAtShutdown($this);
 
-        $this->requestData[$request] = $data;
+        $this->countActive(1, $this->measurements[$token]['active']);
+    }
+
+    /** The request span starts at REQUEST_TIME_FLOAT, and semconv wants both to report the same duration. */
+    private function startOf(Request $request): int|float
+    {
+        $now = hrtime(true);
+        $requestTime = $request->server->get('REQUEST_TIME_FLOAT');
+
+        return is_numeric($requestTime) ? $now - max(0.0, microtime(true) - (float) $requestTime) * 1_000_000_000 : $now;
     }
 
     /**
@@ -139,161 +154,185 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
             return;
         }
 
-        $request = $event->getRequest();
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data) {
+        $token = $this->tokens[$event->getRequest()][0] ?? null;
+        if (null === $token) {
             return;
         }
 
-        $route = $this->routeTemplateResolver->resolve($request);
-        if (null === $route) {
-            return;
+        $route = $this->routeTemplateResolver->resolve($event->getRequest());
+        if (null !== $route && isset($this->measurements[$token])) {
+            $this->measurements[$token]['route'] = $route;
         }
-
-        $data['route'] = $route;
-        $this->requestData[$request] = $data;
     }
 
     public function onException(ExceptionEvent $event): void
     {
-        if (!$event->isMainRequest()) {
-            return;
+        $token = $event->isMainRequest() ? $this->tokens[$event->getRequest()][0] ?? null : null;
+        // The kernel also reports what a kernel.terminate listener throws, when the request is measured already.
+        if (null !== $token && isset($this->measurements[$token])) {
+            $this->measurements[$token]['exception'] = $event->getThrowable();
         }
-
-        $request = $event->getRequest();
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data) {
-            return;
-        }
-
-        $data['exception'] = $event->getThrowable();
-        $this->requestData[$request] = $data;
     }
 
     public function onResponse(ResponseEvent $event): void
     {
-        if (!$event->isMainRequest()) {
-            return;
-        }
-
-        $this->recordResponse($event->getRequest(), $event->getResponse());
-    }
-
-    private function recordResponse(Request $request, Response $response): void
-    {
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data || ($data['recorded'] ?? false)) {
-            return;
-        }
-
-        try {
-            $attributes = $this->requestMetricAttributes($request, $data);
-
-            $statusCode = $response->getStatusCode();
-            $attributes[HttpAttributes::HTTP_RESPONSE_STATUS_CODE] = $statusCode;
-
-            // Semconv: error.type only when the request actually ended with an error (handled 4xx doesn't).
-            if ($statusCode >= $this->errorStatusThreshold) {
-                $attributes[ErrorAttributes::ERROR_TYPE] = isset($data['exception'])
-                    ? ErrorTypeResolver::resolve($data['exception'])
-                    : (string) $statusCode;
-            }
-
-            $durationSeconds = (hrtime(true) - $data['start']) / 1_000_000_000;
-            $this->getDurationHistogram()->record($durationSeconds, $attributes);
-            $data['recorded'] = true;
-            $this->requestData[$request] = $data;
-
-            $requestBodySize = $request->headers->get('Content-Length');
-            if (null !== $requestBodySize && ctype_digit($requestBodySize)) {
-                $this->getRequestBodySizeHistogram()->record((int) $requestBodySize, $attributes);
-            }
-
-            $responseBodySize = $response->headers->get('Content-Length');
-            if (null !== $responseBodySize && ctype_digit($responseBodySize)) {
-                $this->getResponseBodySizeHistogram()->record((int) $responseBodySize, $attributes);
-            }
-        } catch (\Throwable) {
+        $token = $event->isMainRequest() ? $this->tokens[$event->getRequest()][0] ?? null : null;
+        if (null !== $token) {
+            $this->keepResponse($token, $event->getRequest(), $event->getResponse());
         }
     }
 
+    /** Unhandled exceptions never reach onResponse nor kernel.terminate; the failed request must still be measured. */
     public function onFinishRequest(FinishRequestEvent $event): void
     {
-        if (!$event->isMainRequest()) {
+        $token = $event->isMainRequest() ? $this->tokens[$event->getRequest()][0] ?? null : null;
+        if (null === $token || isset($this->measurements[$token]['response']) || !isset($this->measurements[$token]['exception'])) {
             return;
         }
 
-        $this->finish($event->getRequest());
+        $this->finish($token, hrtime(true), $event->getRequest());
     }
 
-    /**
-     * kernel.response and kernel.finish_request normally finished the request. When
-     * the kernel or a listener skipped them (Symfony 8.1.0 did on exception
-     * responses), the request is measured from the response that was sent, and the
-     * active-requests counter still comes back down.
-     */
+    /** The sent response stands in when kernel.response was skipped, as Symfony 8.1.0 did on exceptions. */
     public function onTerminate(TerminateEvent $event): void
     {
-        $request = $event->getRequest();
-        if (!isset($this->requestData[$request])) {
+        $token = $this->tokens[$event->getRequest()][0] ?? null;
+        if (null === $token) {
             return;
         }
 
-        $this->recordResponse($request, $event->getResponse());
-        $this->finish($request);
+        if (!isset($this->measurements[$token]['response'])) {
+            $this->keepResponse($token, $event->getRequest(), $event->getResponse());
+        }
+
+        $this->finish($token, hrtime(true));
     }
 
-    private function finish(Request $request): void
+    public function __destruct()
     {
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data) {
-            return;
-        }
-
-        if (isset($data['active'])) {
-            $this->decrementActive($data['active']);
-        }
-
-        // Unhandled exceptions never reach onResponse; the failed request must still be measured.
-        if (!($data['recorded'] ?? false) && isset($data['exception'])) {
-            try {
-                $attributes = $this->requestMetricAttributes($request, $data);
-                $attributes[ErrorAttributes::ERROR_TYPE] = ErrorTypeResolver::resolve($data['exception']);
-
-                $durationSeconds = (hrtime(true) - $data['start']) / 1_000_000_000;
-                $this->getDurationHistogram()->record($durationSeconds, $attributes);
-            } catch (\Throwable) {
-            }
-        }
-
-        unset($this->requestData[$request]);
+        $this->finishAll();
     }
 
     public function reset(): void
     {
-        foreach (array_keys($this->countedActive) as $token) {
-            $this->decrementActive($token);
-        }
+        $this->finishAll();
         $this->resetMeter();
         $this->duration = null;
         $this->activeRequests = null;
         $this->requestBodySize = null;
         $this->responseBodySize = null;
-        $this->requestData = new \WeakMap();
+        $this->tokens = new \WeakMap();
     }
 
-    private function decrementActive(int $token): void
+    private function keepResponse(int $token, Request $request, Response $response): void
     {
-        $attributes = $this->countedActive[$token] ?? null;
-        unset($this->countedActive[$token]);
-        if (null === $attributes) {
+        $measurement = $this->measurements[$token] ?? null;
+        if (null === $measurement) {
             return;
         }
 
+        $attributes = $this->requestMetricAttributes($request, $measurement);
+        $statusCode = $response->getStatusCode();
+        $attributes[HttpAttributes::HTTP_RESPONSE_STATUS_CODE] = $statusCode;
+
+        // Semconv: error.type only when the request actually ended with an error (handled 4xx doesn't).
+        if ($statusCode >= $this->errorStatusThreshold) {
+            $attributes[ErrorAttributes::ERROR_TYPE] = isset($measurement['exception'])
+                ? ErrorTypeResolver::resolve($measurement['exception'])
+                : (string) $statusCode;
+        }
+
+        $this->measurements[$token]['response'] = [
+            'attributes' => $attributes,
+            'requestSize' => self::contentLength($request->headers->get('Content-Length')),
+            'responseSize' => self::contentLength($response->headers->get('Content-Length')),
+            'at' => hrtime(true),
+            // Recorded after the request scope is gone, so exemplars need the context they belong to.
+            'context' => Context::getCurrent(),
+        ];
+    }
+
+    private function finish(int $token, int|float $end, ?Request $failedRequest = null): void
+    {
+        $measurement = $this->measurements[$token] ?? null;
+        unset($this->measurements[$token]);
+        if (null === $measurement) {
+            return;
+        }
+
+        $this->countActive(-1, $measurement['active']);
+        $durationSeconds = ($end - $measurement['start']) / 1_000_000_000;
+
         try {
-            $this->getActiveRequestsCounter()->add(-1, $attributes);
+            if (isset($measurement['response'])) {
+                ['attributes' => $attributes, 'requestSize' => $requestSize, 'responseSize' => $responseSize, 'context' => $context] = $measurement['response'];
+                $this->getDurationHistogram()->record($durationSeconds, $attributes, $context);
+                if (null !== $requestSize) {
+                    $this->getRequestBodySizeHistogram()->record($requestSize, $attributes, $context);
+                }
+                if (null !== $responseSize) {
+                    $this->getResponseBodySizeHistogram()->record($responseSize, $attributes, $context);
+                }
+            } elseif (isset($measurement['exception']) && null !== $failedRequest) {
+                $attributes = $this->requestMetricAttributes($failedRequest, $measurement);
+                $attributes[ErrorAttributes::ERROR_TYPE] = ErrorTypeResolver::resolve($measurement['exception']);
+                $this->getDurationHistogram()->record($durationSeconds, $attributes);
+            }
         } catch (\Throwable) {
         }
+    }
+
+    /** Requests that got a response but no kernel.terminate: a client that left mid-stream, HttpCache's ESI requests. */
+    private function finishAll(): void
+    {
+        foreach (array_keys($this->measurements) as $token) {
+            $this->finishUnterminated($token);
+        }
+    }
+
+    private function finishUnterminated(int $token): void
+    {
+        $this->finish($token, $this->measurements[$token]['response']['at'] ?? hrtime(true));
+    }
+
+    /**
+     * @param \WeakReference<self> $subscriber which must not be kept alive by the requests it measures
+     *
+     * @return \Closure(): void
+     */
+    private static function finisher(\WeakReference $subscriber, int $token): \Closure
+    {
+        return static function () use ($subscriber, $token): void {
+            $subscriber->get()?->finishUnterminated($token);
+        };
+    }
+
+    // The SDK moves its own shutdown to the end of the queue, so these measurements still reach the exporter.
+    private static function finishAtShutdown(self $instance): void
+    {
+        if (null === self::$instances) {
+            self::$instances = new \WeakMap();
+            register_shutdown_function(static function (): void {
+                foreach (self::$instances ?? [] as $instance => $_) {
+                    $instance->finishAll();
+                }
+            });
+        }
+        self::$instances[$instance] = true;
+    }
+
+    /** @param array<non-empty-string, string|int> $attributes */
+    private function countActive(int $change, array $attributes): void
+    {
+        try {
+            $this->getActiveRequestsCounter()->add($change, $attributes);
+        } catch (\Throwable) {
+        }
+    }
+
+    private static function contentLength(?string $header): ?int
+    {
+        return null !== $header && ctype_digit($header) ? (int) $header : null;
     }
 
     /**

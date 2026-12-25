@@ -14,6 +14,17 @@ final class UrlSanitizer
     /** Semconv's default redaction list plus SigV2's AWSAccessKeyId/Signature (extra redaction is permitted). */
     private const SENSITIVE_QUERY_PARAMS = ['X-Amz-Signature', 'X-Amz-Credential', 'X-Amz-Security-Token', 'sig', 'X-Goog-Signature', 'AWSAccessKeyId', 'Signature'];
 
+    /** @var list<string> lower case; set once at boot from traces.redacted_query_parameters */
+    private static array $additionalParams = [];
+
+    /**
+     * @param list<string> $names
+     */
+    public static function redactAlso(array $names): void
+    {
+        self::$additionalParams = array_map(strtolower(...), $names);
+    }
+
     public static function sanitizeUrl(string $url): string
     {
         // Greedy up to the last "@" before path/query so userinfo containing "@" is fully redacted.
@@ -43,6 +54,18 @@ final class UrlSanitizer
             .(false === $fragmentPos ? '' : substr($sanitized, $fragmentPos));
     }
 
+    /** Free text that may quote URLs. Also replaces invalid UTF-8, for which OTLP rejects the whole export. */
+    public static function sanitizeText(string $text): string
+    {
+        $text = mb_scrub($text, 'UTF-8');
+
+        return !str_contains($text, '://') ? $text : preg_replace_callback(
+            '#\b[a-z][a-z0-9+.\-]{0,30}+://[^\s"\'`<>]++#i',
+            static fn (array $url): string => self::sanitizeUrl($url[0]),
+            $text,
+        ) ?? '';
+    }
+
     public static function sanitizeQuery(string $query): string
     {
         if ('' === $query) {
@@ -56,7 +79,8 @@ final class UrlSanitizer
             $eq = strpos($pair, '=');
             $key = false === $eq ? $pair : substr($pair, 0, $eq);
 
-            if (\in_array(rawurldecode($key), self::SENSITIVE_QUERY_PARAMS, true)) {
+            $name = rawurldecode($key);
+            if (\in_array($name, self::SENSITIVE_QUERY_PARAMS, true) || ([] !== self::$additionalParams && \in_array(strtolower($name), self::$additionalParams, true))) {
                 $pairs[$i] = $key.'='.self::REDACTED;
                 $changed = true;
             }

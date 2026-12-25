@@ -9,13 +9,18 @@ use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Bundle\Bundle;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\AiInstrumentationPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\CacheTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\GuzzleClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientMetricsPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
+use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
+use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Metrics\TemporalityResolver;
+use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
 final class OpenTelemetryBundle extends Bundle
 {
@@ -33,10 +38,14 @@ final class OpenTelemetryBundle extends Bundle
      *
      * @see https://opentelemetry.io/docs/specs/otel/common/instrumentation-scope/
      */
-    public const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.38.0';
+    public const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.46.0';
 
     /** Not exposed by the SDK's Variables class; read by OpenTelemetry\Context\Context to skip DebugScope. */
     private const OTEL_PHP_DEBUG_SCOPES_DISABLED = 'OTEL_PHP_DEBUG_SCOPES_DISABLED';
+
+    private static bool $sdkAutoloaded = false;
+
+    private static ?string $version = null;
 
     public function getPath(): string
     {
@@ -54,9 +63,9 @@ final class OpenTelemetryBundle extends Bundle
     {
         // getPrettyVersion() throws (not null) when the package isn't Composer-installed.
         try {
-            return InstalledVersions::getPrettyVersion(self::PACKAGE_NAME) ?? 'unknown';
+            return self::$version ??= InstalledVersions::getPrettyVersion(self::PACKAGE_NAME) ?? 'unknown';
         } catch (\OutOfBoundsException) {
-            return 'unknown';
+            return self::$version = 'unknown';
         }
     }
 
@@ -70,6 +79,8 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new HttpClientMetricsPass());
         $container->addCompilerPass(new CacheTracingPass());
         $container->addCompilerPass(new MessengerMiddlewarePass(), priority: 10);
+        $container->addCompilerPass(new UserIdPass());
+        $container->addCompilerPass(new AiInstrumentationPass());
     }
 
     public function boot(): void
@@ -79,7 +90,60 @@ final class OpenTelemetryBundle extends Bundle
         // Independent of sdk.enabled: the DebugScope cost applies to any app whose spans get activated.
         $this->disableDebugScopes($this->usePutEnv());
         $this->bootSdkConfig();
+        $this->autoloadSdkEnabledInDotenv();
         $this->applyMetricsTemporality($this->usePutEnv());
+        $this->bootTracerProvider();
+        $this->applyProcessWideOptions();
+    }
+
+    /** Built here and not by its first event: with traces.kernel the dispatcher resolves the SDK before any listener runs. */
+    private function bootTracerProvider(): void
+    {
+        foreach (['open_telemetry.xray.bootstrapper', 'open_telemetry.sdk.bootstrapper'] as $id) {
+            if (null !== $this->container && $this->container->has($id)) {
+                $this->container->get($id);
+            }
+        }
+    }
+
+    private function applyProcessWideOptions(): void
+    {
+        SampledOut::expectOwnSampler(true === $this->container?->hasParameter('open_telemetry.traces.own_sampler'));
+
+        if (null !== $this->container && $this->container->hasParameter('open_telemetry.traces.redacted_query_parameters')) {
+            /** @var list<string> $names */
+            $names = $this->container->getParameter('open_telemetry.traces.redacted_query_parameters');
+            UrlSanitizer::redactAlso($names);
+        }
+    }
+
+    /** Composer's autoloader checks the flag before Symfony reads .env, so a flag set there has had no effect yet. */
+    private function autoloadSdkEnabledInDotenv(): void
+    {
+        $fromDotenv = $_SERVER['SYMFONY_DOTENV_VARS'] ?? $_ENV['SYMFONY_DOTENV_VARS'] ?? '';
+        if (self::$sdkAutoloaded
+            || !\is_string($fromDotenv)
+            || !\in_array(Variables::OTEL_PHP_AUTOLOAD_ENABLED, explode(',', $fromDotenv), true)
+            || !Configuration::getBoolean(Variables::OTEL_PHP_AUTOLOAD_ENABLED)
+            || self::isSdkEnabledWithoutDotenv()
+        ) {
+            return;
+        }
+
+        self::requireSdkAutoload();
+    }
+
+    /** open-telemetry/sdk-configuration reads .env by itself, and then the SDK is loaded already. */
+    private static function isSdkEnabledWithoutDotenv(): bool
+    {
+        [$server, $env] = [$_SERVER, $_ENV];
+        unset($_SERVER[Variables::OTEL_PHP_AUTOLOAD_ENABLED], $_ENV[Variables::OTEL_PHP_AUTOLOAD_ENABLED]);
+
+        try {
+            return Configuration::getBoolean(Variables::OTEL_PHP_AUTOLOAD_ENABLED);
+        } finally {
+            [$_SERVER, $_ENV] = [$server, $env];
+        }
     }
 
     /**
@@ -106,12 +170,19 @@ final class OpenTelemetryBundle extends Bundle
 
     private function autoloadSdk(bool $autoloadEnabled, bool $usePutEnv): void
     {
-        if (!$autoloadEnabled || Configuration::getBoolean(Variables::OTEL_PHP_AUTOLOAD_ENABLED)) {
+        // The flag set below is gone from $_SERVER when a worker runtime boots the kernel for its next request.
+        if (!$autoloadEnabled || self::$sdkAutoloaded || Configuration::getBoolean(Variables::OTEL_PHP_AUTOLOAD_ENABLED)) {
             return;
         }
 
         $this->setEnvVariable(Variables::OTEL_PHP_AUTOLOAD_ENABLED, 'true', $usePutEnv);
 
+        self::requireSdkAutoload();
+    }
+
+    private static function requireSdkAutoload(): void
+    {
+        self::$sdkAutoloaded = true;
         // require, not require_once: first include was a no-op because the env var was unset.
         require \sprintf('%1$s/_autoload.php', InstalledVersions::getInstallPath('open-telemetry/sdk'));
     }
@@ -122,14 +193,20 @@ final class OpenTelemetryBundle extends Bundle
             return;
         }
 
-        /** @var array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, string>, exporter_otlp_headers: array<string, string>} $sdkConfig */
+        /** @var array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection?: array{enabled: bool, max_retries: int, cooldown: int}} $sdkConfig */
         $sdkConfig = $this->container->getParameter('open_telemetry.sdk.config');
         $usePutEnv = $sdkConfig['use_putenv'];
+        $cacheDir = $this->container->hasParameter('kernel.cache_dir') ? $this->container->getParameter('kernel.cache_dir') : null;
 
         $this->autoloadSdk($sdkConfig['autoload_enabled'], $usePutEnv);
 
         $this->mergeEnvVariable(Variables::OTEL_RESOURCE_ATTRIBUTES, $sdkConfig['resource_attributes'], $usePutEnv);
         $this->mergeEnvVariable(Variables::OTEL_EXPORTER_OTLP_HEADERS, $sdkConfig['exporter_otlp_headers'], $usePutEnv);
+
+        $outageProtection = $sdkConfig['outage_protection'] ?? null;
+        if (null !== $outageProtection && $outageProtection['enabled']) {
+            OutageAwareTransportFactory::register($outageProtection['max_retries'], $outageProtection['cooldown'], \is_string($cacheDir) ? $cacheDir : '');
+        }
     }
 
     private function usePutEnv(): bool
@@ -163,10 +240,15 @@ final class OpenTelemetryBundle extends Bundle
     }
 
     /**
-     * @param array<string, string> $values
+     * @param array<string, scalar|null> $values
      */
     private function mergeEnvVariable(string $name, array $values, bool $usePutEnv): void
     {
+        // An unset %env(default::VAR)% resolves to null.
+        $values = array_map(
+            static fn (mixed $value): string => \is_bool($value) ? ($value ? 'true' : 'false') : (string) $value,
+            array_filter($values, static fn (mixed $value): bool => null !== $value),
+        );
         if ([] === $values) {
             return;
         }

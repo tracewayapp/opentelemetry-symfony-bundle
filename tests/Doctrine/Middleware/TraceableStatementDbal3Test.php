@@ -10,6 +10,8 @@ use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbTracingOptions;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\StatementTracer;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 /**
@@ -46,16 +48,7 @@ final class TraceableStatementDbal3Test extends TestCase
         $inner->method('execute')->willReturn($innerResult);
 
         /** @phpstan-ignore-next-line */
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3(
-            $inner,
-            'test-tracer',
-            true,
-            'postgresql',
-            'my_db',
-            'db.example.com',
-            5432,
-            'SELECT * FROM orders WHERE user_id = ?',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3($inner, new StatementTracer(new DbTracingOptions('test-tracer', true), 'postgresql', 'my_db', 'db.example.com', 5432), 'SELECT * FROM orders WHERE user_id = ?');
 
         $result = $statement->execute();
 
@@ -79,16 +72,7 @@ final class TraceableStatementDbal3Test extends TestCase
         $inner->method('execute')->willReturn($innerResult);
 
         /** @phpstan-ignore-next-line */
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3(
-            $inner,
-            'test-tracer',
-            true,
-            'mysql',
-            'app',
-            null,
-            null,
-            'SELECT * FROM users WHERE id = ?',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3($inner, new StatementTracer(new DbTracingOptions('test-tracer', true), 'mysql', 'app', null, null), 'SELECT * FROM users WHERE id = ?');
 
         $result = $statement->execute([1]);
 
@@ -105,16 +89,7 @@ final class TraceableStatementDbal3Test extends TestCase
         $inner->method('execute')->willThrowException(new \RuntimeException('Deadlock'));
 
         /** @phpstan-ignore-next-line */
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3(
-            $inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app',
-            null,
-            null,
-            'UPDATE accounts SET balance = balance - 100',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal3($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app', null, null), 'UPDATE accounts SET balance = balance - 100');
 
         try {
             $statement->execute();

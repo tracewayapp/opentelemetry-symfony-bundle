@@ -7,12 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+No code or configuration has to change, but several fixes change what reaches your backend. Check dashboards and alerts built on these:
+
+- **Statements on several tables have new names.** `SELECT shop`, the operation and the database, was the name of every JOIN; it is now `SELECT product category`, the operations and tables in order, as the semantic conventions define `db.query.summary`. It is the span name and an attribute of `db.client.operation.duration`, so both get new values. Statements on one table keep their name.
+- **`db.response.status_code` is the vendor's error number** on MySQL, MariaDB, SQLite, SQL Server, Oracle and Db2: `1062` where it was `23000`. PostgreSQL keeps SQLSTATE.
+- **Console arguments are redacted.** `process.command_args` holds `--password=REDACTED` where it held the password. `traces.console.record_arguments: true` brings the values back.
+- **Messenger spans and `messaging.process.duration` include the application's middleware**, such as `doctrine_transaction`: they get longer, contain the queries of the flush, and fail when it does.
+- **`http.server.request.duration` covers sending the response**, as the request span does, and both start at `REQUEST_TIME_FLOAT`. Work of `kernel.terminate` listeners no longer counts for either.
+- **Applications served below a path** (`/shop`, or a trusted `X-Forwarded-Prefix`) report it in `url.path` and `http.route`.
+- **A cancelled HTTP client request is no error** any more, and one nobody read is recorded with its real outcome.
+- **Scheduled tasks are named after what runs**: `process SyncStock` where every `#[AsCronTask]` service was `process ServiceCallMessage`.
+- **The bucket layout of `db.client.operation.duration` changed**: 0.0025, 0.025, 0.25 and 2.5 s were added.
+- **More spans**: tag-aware cache pools, failed connections, and statements that fail while being prepared; and those of Symfony AI, when `symfony/ai-bundle` is installed.
+- **Cache operations outside a request, command or message are not traced** any more: a worker that keeps its schedule in a cache exported a trace of one span per poll. `traces.cache.only_with_parent: false` brings them back.
+- **`network.protocol.version` is left out for versions that do not exist** (`HTTP/1.37`), and `network.peer.address` with `record_client_ip: false`.
+- **A sampler you built yourself** that keeps spans below a parent it dropped has to be set as `traces.sampler`. Otherwise queries, cache reads, templates and kernel events below a dropped span are no longer offered to it. The SDK's own samplers never keep such spans.
+
 ### Added
 
-- **Kernel tracing** (`traces.kernel`, default off) — the request span is split into the steps of the HTTP kernel: an INTERNAL span per `kernel.request`, `kernel.controller`, `kernel.controller_arguments`, `kernel.view`, `kernel.response` and `kernel.exception`, with a `kernel.event` attribute, and one for the controller, named after it (`ArticleController::show`) with `code.function.name`. The controller span is active while the controller runs, so its queries and HTTP calls are grouped under it. `kernel.request`'s span is created when the event ends, since the request span is started by one of its listeners; spans its listeners open stay under the request span. An HTTP exception below `error_status_threshold` does not mark its step as failed. The bundle decorates `event_dispatcher` inside the profiler's decorator, so the profiler keeps seeing every listener. With it enabled, `traceway.db.spans_dropped` lands on the span active when statements are skipped, usually the controller span rather than the request span. On Symfony 8.2, the decorator forwards the shutdown-only `kernel.reset` call (`shutdown()`) to the dispatcher it wraps, so the compiled dispatcher still releases its listeners on kernel shutdown. See [Kernel tracing](docs/configuration.md#kernel-tracing).
+- **Kernel tracing** (`traces.kernel`, default off) — the request span is split into the steps of the HTTP kernel: an INTERNAL span per `kernel.request`, `kernel.controller`, `kernel.controller_arguments`, `kernel.view`, `kernel.response` and `kernel.exception`, with a `kernel.event` attribute, and one for the controller, named after it (`ArticleController::show`) with `code.function.name`. The controller span is active while the controller runs, so its queries and HTTP calls are grouped under it. `kernel.request`'s span is created when the event ends, since the request span is started by one of its listeners; spans its listeners open stay under the request span. A step an exception escaped from is failed only when the request is, so a 404 from the router, a 403 from the firewall or an exception turned into a 409 leaves it unset; the exception itself is recorded once, on the request span. The bundle decorates `event_dispatcher` inside the profiler's decorator, so the profiler keeps seeing every listener. With it enabled, `traceway.db.spans_dropped` lands on the span active when statements are skipped, usually the controller span rather than the request span. On Symfony 8.2, the decorator forwards the shutdown-only `kernel.reset` call (`shutdown()`) to the dispatcher it wraps, so the compiled dispatcher still releases its listeners on kernel shutdown. See [Kernel tracing](docs/configuration.md#kernel-tracing).
+- **Traces are exported once the response is sent** (`traces.flush`, default on), and when a Messenger worker runs out of messages; logs follow the same rule in workers. The SDK's batch processor has no timer in PHP: in FrankenPHP, RoadRunner and Swoole it exported from a span of a later request, whose user waited for it, and an idle consumer kept its last spans until the next message.
+- **Symfony AI** (`traces.ai`, on when `symfony/ai-bundle` 1.0 is installed) — a CLIENT span per model call with model, token usage, finish reason and, for streamed answers, the time to the first chunk; INTERNAL spans for agents and the tools they call. In the GenAI conventions 0.1.0. Prompts and answers are recorded only with `record_content: true`. `metrics.ai` adds token counts and durations. See [Symfony AI](docs/configuration.md#symfony-ai).
+- **Links to the trace** — the web profiler shows the trace of each request, with a link when `traces.trace_url` is set, and Twig gets `trace_id()`, `trace_url()` and `trace_meta()`.
+- **What statements and cache reads add up to**, on the request, command or message span: `traceway.db.query.count`, `traceway.db.query.duration`, `traceway.cache.hits` and `traceway.cache.misses`. `traces.doctrine.min_duration_ms` and `traces.cache.min_duration_ms` keep the fast ones from getting a span of their own.
+- **`traces.span_processors` and `traces.sampler`** put your own services into the SDK.
+- **`TraceStamp`** names the span of a single message, and decides whether it continues the trace it was dispatched in or links to it.
+- **`traces.http_client.propagate_to`** limits which hosts receive the trace context and baggage.
+- **`traces.redacted_query_parameters`** adds to the query parameters whose values are not recorded.
+- **`traces.doctrine.propagate_context`** (default off) appends the trace context to each statement as a comment, for the logs and tools of the database.
+- **Outage protection** (`sdk.outage_protection`, default off) — a collector that does not answer costs 40 s per request with the SDK's defaults. With this on, the first failed export pauses all exports to that collector for `cooldown` seconds, across PHP processes; then one of them finds out whether it is back. See [When the collector is down](docs/configuration.md#when-the-collector-is-down).
+- **`user.id` on the request span** (`traces.record_user_id`, default off), from Symfony Security, without forcing a lazy firewall to authenticate.
+- **HTTP header capture** (`traces.captured_request_headers` / `captured_response_headers`, and the same under `traces.http_client`) as `http.request.header.*` and `http.response.header.*`. Credentials are recorded as `REDACTED`.
+- **`traces.doctrine.record_statements: sanitized`** records SQL with string and number literals replaced by `?` and comments dropped.
+- **Trace context through Symfony 8.2's `InteropSerializer`**, as plain `traceparent`/`tracestate` headers, which consumers in other languages can continue.
+- **`messenger.retry_count`** on consumer spans, `db.stored_procedure.name` for `CALL` and `EXEC`, `scheduler.task.name` on scheduler spans.
+
+### Changed
+
+- **Semantic conventions 1.46.0** (was 1.38.0). `messaging.system.name`, the new name of `messaging.system`, is emitted next to it.
+- **SQL is parsed once per statement**, by a tokenizer that takes about 13 µs for a 60-column `SELECT` (was about 50 µs) and 20 µs for a 10,000-item `IN` list (was about 2 ms).
+- **Less work when nothing is recorded.** A page with 30 queries, 50 templates and 20 cache reads costs 0.14 ms in a request the sampler left out (was 0.51 ms), and 0.09 ms with the SDK disabled (was 0.19 ms).
+- `monolog/monolog` below 3.0 is declared as a conflict: it already failed with a fatal error.
+
+### Security
+
+- **Credentials in exception messages are redacted.** `url.full` hid the password and signature of a URL, while the exception on the same span quoted it in full. The same goes for exported logs, for the arguments of a failed `RunCommandMessage` or `RunProcessMessage`, and for the endpoints `traceway:doctor` prints.
+- **A malformed `baggage` header no longer makes outgoing requests fail.** Anybody could send one that the SDK turned into an invalid header, which every HTTP client refused.
+- **Clients cannot choose `http.route` or the protocol version**, and with them create metric series without end: `/%73hop/…` was reported as a route of its own.
+- **`record_client_ip: false` also leaves out `network.peer.address`.**
+- **`excluded_hosts` recognises a host given as `base_uri`.**
+- **CI jobs run with a read-only token.**
+
+### Fixed
+
+- **`OTEL_PHP_AUTOLOAD_ENABLED=true` in `.env` starts the SDK.** That is where the README and the Flex recipe put it, but the SDK looks for it before Symfony reads `.env`, so no telemetry left the application, and `sdk.autoload_enabled: true` did not help.
+- **`HttpClient::stream()` no longer hides transport errors from the application.** A loop that did not inspect the chunks got no exception for a failed request. Idle timeouts while streaming are no longer recorded as failures.
+- **Streamed responses stay in the trace.** The callback of a `StreamedResponse` runs inside the request span, so its queries and HTTP calls are children of it; they each started a trace of their own, or were dropped.
+- **Spans survive an abrupt end** — `exit()`, a fatal error, and a client that disconnects while a response is streamed no longer lose the request, command or message span. Fatal errors mark it as failed. Running out of memory usually exports it too, unless too little is left for Symfony's own error handler.
+- **An exception with invalid UTF-8 in its message no longer costs the whole export**, including the spans of other requests.
+- **A scope the application forgot to detach no longer catches the following requests** of a worker.
+- **Cache pools with `early_expiration_message_bus` work.** They failed with a fatal error; they are left untraced, since Symfony has to find the very pool it registered.
+- **`dbname: 2024`**, a number in YAML, no longer throws a `TypeError`.
+- **A Twig template that throws no longer breaks the trace.** Its span was never exported, and in debug mode the request span was lost too and later `kernel.terminate` listeners did not run.
+- **Batch handlers** — each message has its own outcome, a rejected one is recorded as failed, the batch links to its messages with `messaging.batch.message_count`, and messages are counted once.
+- **Messages with a `DispatchAfterCurrentBusStamp`, and scheduled ones redispatched to another transport, stay in the trace** they were dispatched in.
+- **A handler that fails in-process is no failed send** in `messaging.client.operation.duration`.
+- **Tag-aware cache pools are traced.** `cache.app.taggable` and pools with `tags: true` produced no spans.
+- **`doctrine.max_spans_per_trace` is per trace**, not per connection.
+- **Quoted, schema-qualified tables** (`"public"."users"`, `[dbo].[Users]`) are no longer reported as the schema.
+- **Database identity** — MariaDB is recognised on replica connections, a custom `driver_class` by its driver, and `server.address` is the socket path when `unix_socket` is set.
+- **`sdk.resource_attributes` and `sdk.exporter_otlp_headers` accept any scalar.** `service.version: 1.2` threw a `TypeError` at boot; null values, from an unset variable, are skipped.
+- **X-Ray** — `OTEL_SDK_DISABLED=true` is honoured with `id_generator: xray`, and `propagator: w3c+xray` propagates `baggage` as `w3c` does.
+- **Exported logs have their placeholders filled in**: `Matched route "home".` instead of `Matched route "{route}".`
+- **Sub-requests** — an excluded page no longer exports a trace for each controller it embeds, a fragment that fails is marked as failed, and the rendered error page is no error of its own.
+- **A cancelled Guzzle request ends its span.**
+- **`traceway:doctor`** sends an empty export with your headers instead of an anonymous `HEAD`, and reports refused credentials, wrong paths and unsupported protocols. It no longer accepts the samplers `xray` and `jaeger_remote`, which the PHP SDK does not have, or an exporter whose package is missing; an unset endpoint is no error, since the SDK has a default.
+- **Symfony 8.2** — cache pools are told about the shutdown, so they close their connections, and a redispatched schedule stays in the trace of its run.
 
 ### CI
 
+- **Symfony 8.2 is tested** on PHP 8.5.
+- **Everything the bundle emits is checked against the semantic conventions** with OpenTelemetry's Weaver (`e2e/conformance`).
 - **The e2e app runs with `traces.kernel` enabled.** The controller span must arrive, and carries `traceway.db.spans_dropped`.
 
 ## [4.2.1] - 2026-12-18

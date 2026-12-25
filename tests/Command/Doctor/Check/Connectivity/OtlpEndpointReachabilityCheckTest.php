@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Command\Doctor\Check\Connectivity;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -30,39 +31,55 @@ final class OtlpEndpointReachabilityCheckTest extends TestCase
         self::assertSame(Status::Skipped, $result->status);
     }
 
-    public function testSkippedWhenEndpointNotConfigured(): void
+    public function testSendsAnEmptyExportAsTheSdkWould(): void
     {
-        $check = new OtlpEndpointReachabilityCheck(new MockHttpClient());
-        $result = $check->run(CheckTestHelper::context([]));
+        $sent = null;
+        $http = new MockHttpClient(static function (string $method, string $url, array $options) use (&$sent): MockResponse {
+            $sent = [$method, $url, $options['body'], $options['headers']];
 
-        self::assertSame(Status::Skipped, $result->status);
-    }
+            return new MockResponse('{}', ['http_code' => 200]);
+        });
 
-    public function testOkWhenHeadReturnsSuccess(): void
-    {
-        $http = new MockHttpClient(new MockResponse('', ['http_code' => 200]));
-        $check = new OtlpEndpointReachabilityCheck($http);
-
-        $result = $check->run(CheckTestHelper::context([
-            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://otlp.example.com:4318',
+        $result = (new OtlpEndpointReachabilityCheck($http))->run(CheckTestHelper::context([
+            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://otlp.example.com:4318/',
+            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'http/json',
+            'OTEL_EXPORTER_OTLP_HEADERS' => 'Authorization=Bearer%20token,x-project=shop',
         ]));
 
         self::assertSame(Status::Ok, $result->status);
-        self::assertSame(200, $result->details['status_code']);
-        self::assertSame('https://otlp.example.com:4318', $result->details['endpoint']);
+        self::assertIsArray($sent);
+        self::assertSame(['POST', 'https://otlp.example.com:4318/v1/traces', '{"resourceSpans":[]}'], \array_slice($sent, 0, 3));
+        self::assertContains('Authorization: Bearer token', $sent[3]);
+        self::assertContains('x-project: shop', $sent[3]);
+        self::assertStringNotContainsString('token', json_encode($result->details, \JSON_THROW_ON_ERROR));
     }
 
-    public function testOkEven405StatusBecauseHeadOftenRejected(): void
+    public function testUnsetEndpointIsProbedAtTheSdkDefault(): void
     {
-        $http = new MockHttpClient(new MockResponse('', ['http_code' => 405]));
-        $check = new OtlpEndpointReachabilityCheck($http);
+        $result = (new OtlpEndpointReachabilityCheck(new MockHttpClient(new MockResponse())))->run(CheckTestHelper::context([]));
 
-        $result = $check->run(CheckTestHelper::context([
+        self::assertSame('http://localhost:4318/v1/traces', $result->details['probe_url']);
+    }
+
+    #[DataProvider('refusals')]
+    public function testAnAnswerThatFailsRealExportsIsNotOk(int $statusCode, Status $expected, string $hint): void
+    {
+        $result = (new OtlpEndpointReachabilityCheck(new MockHttpClient(new MockResponse('', ['http_code' => $statusCode]))))->run(CheckTestHelper::context([
             'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://otlp.example.com:4318',
         ]));
 
-        self::assertSame(Status::Ok, $result->status);
-        self::assertSame(405, $result->details['status_code']);
+        self::assertSame($expected, $result->status);
+        self::assertStringContainsString($hint, (string) $result->remediation);
+    }
+
+    /** @return iterable<string, array{int, Status, string}> */
+    public static function refusals(): iterable
+    {
+        yield 'credentials' => [401, Status::Error, 'OTEL_EXPORTER_OTLP_HEADERS'];
+        yield 'path' => [404, Status::Error, '/v1/traces'];
+        yield 'protocol' => [415, Status::Error, 'OTEL_EXPORTER_OTLP_PROTOCOL'];
+        yield 'redirect' => [301, Status::Error, 'final URL'];
+        yield 'overload' => [503, Status::Warning, 'logs of the collector'];
     }
 
     public function testErrorOnTransportException(): void
@@ -81,24 +98,6 @@ final class OtlpEndpointReachabilityCheckTest extends TestCase
         self::assertNotNull($result->remediation);
     }
 
-    public function testGrpcEndpointGetsHttpSchemeForProbe(): void
-    {
-        $capturedUrl = null;
-        $http = new MockHttpClient(static function (string $method, string $url) use (&$capturedUrl): MockResponse {
-            $capturedUrl = $url;
-
-            return new MockResponse('', ['http_code' => 200]);
-        });
-
-        $check = new OtlpEndpointReachabilityCheck($http);
-        $check->run(CheckTestHelper::context([
-            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'collector.local:4317',
-            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'grpc',
-        ]));
-
-        self::assertSame('http://collector.local:4317/', $capturedUrl);
-    }
-
     public function testSignalSpecificEndpointOverridesGeneric(): void
     {
         $capturedUrl = null;
@@ -114,7 +113,7 @@ final class OtlpEndpointReachabilityCheckTest extends TestCase
             'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' => 'https://traces.example.com:4318',
         ]));
 
-        self::assertSame('https://traces.example.com:4318/', $capturedUrl);
+        self::assertSame('https://traces.example.com:4318/', $capturedUrl, 'used as it is, without /v1/traces');
     }
 
     public function testGrpcEndpointIsProbedOverTcpAndReportedReachable(): void

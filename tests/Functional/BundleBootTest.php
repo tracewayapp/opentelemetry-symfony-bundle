@@ -4,12 +4,22 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Functional;
 
+use Monolog\Logger;
+use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Instrumentation\Configurator;
+use OpenTelemetry\SDK\Logs\Exporter\InMemoryExporter;
+use OpenTelemetry\SDK\Logs\LoggerProvider;
+use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
+use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
+use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Middleware\SendMessageMiddleware;
+use Symfony\Contracts\Cache\CacheInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckRunner;
 use Traceway\OpenTelemetryBundle\Command\DoctorCommand;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\MeteredMiddleware as DoctrineMeteredMiddleware;
@@ -23,6 +33,7 @@ use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistry;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistryInterface;
 use Traceway\OpenTelemetryBundle\Monolog\OtelLogHandler;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\TenantSpanProcessor;
 use Traceway\OpenTelemetryBundle\Tracing;
 use Traceway\OpenTelemetryBundle\TracingInterface;
 use Traceway\OpenTelemetryBundle\XRay\XRayBootstrapper;
@@ -65,6 +76,24 @@ final class BundleBootTest extends TestCase
         self::assertInstanceOf(OpenTelemetrySubscriber::class, $container->get(OpenTelemetrySubscriber::class));
         self::assertInstanceOf(ConsoleSubscriber::class, $container->get(ConsoleSubscriber::class));
         self::assertInstanceOf(OpenTelemetryMiddleware::class, $container->get(OpenTelemetryMiddleware::class));
+    }
+
+    public function testExportedLogsHaveTheirPlaceholdersFilledIn(): void
+    {
+        $exporter = new InMemoryExporter();
+        Globals::reset();
+        Globals::registerInitializer(static fn (Configurator $configurator) => $configurator->withLoggerProvider(LoggerProvider::builder()->addLogRecordProcessor(new SimpleLogRecordProcessor($exporter))->build()));
+
+        try {
+            $container = $this->boot(['logs' => ['export' => ['enabled' => true]]], [new MonologBundle()]);
+            $handler = $container->get(OtelLogHandler::class);
+            self::assertInstanceOf(OtelLogHandler::class, $handler);
+            (new Logger('router', [$handler]))->info('Matched route "{route}".', ['route' => 'home']);
+
+            self::assertSame('Matched route "home".', $exporter->getStorage()[0]->getBody());
+        } finally {
+            Globals::reset();
+        }
     }
 
     public function testDoctorCommandIsWired(): void
@@ -165,7 +194,7 @@ final class BundleBootTest extends TestCase
     {
         $container = $this->boot(
             ['logs' => ['export' => ['enabled' => true]]],
-            [new \Symfony\Bundle\MonologBundle\MonologBundle()],
+            [new MonologBundle()],
         );
 
         self::assertInstanceOf(OtelLogHandler::class, $container->get(OtelLogHandler::class));
@@ -189,7 +218,7 @@ final class BundleBootTest extends TestCase
                     'capture_code_attributes' => true,
                 ]],
             ],
-            [new \Symfony\Bundle\MonologBundle\MonologBundle()],
+            [new MonologBundle()],
         );
 
         $handler = $container->get(OtelLogHandler::class);
@@ -208,7 +237,7 @@ final class BundleBootTest extends TestCase
                     'unprefixed_attributes' => true,
                 ]],
             ],
-            [new \Symfony\Bundle\MonologBundle\MonologBundle()],
+            [new MonologBundle()],
         );
 
         $handler = $container->get(OtelLogHandler::class);
@@ -318,8 +347,8 @@ final class BundleBootTest extends TestCase
         ]);
 
         self::assertSame(
-            [NoopMessengerMiddleware::class, OpenTelemetryMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class],
-            \array_slice($this->messengerMiddlewareClasses($this->eventBus($container)), -4),
+            [OpenTelemetryMiddleware::class, NoopMessengerMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class],
+            array_values(array_intersect($this->messengerMiddlewareClasses($this->eventBus($container)), [OpenTelemetryMiddleware::class, NoopMessengerMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class])),
         );
         self::assertContains(OpenTelemetryMiddleware::class, $this->messengerMiddlewareClasses($container->get('messenger.default_bus')));
     }
@@ -366,8 +395,8 @@ final class BundleBootTest extends TestCase
         ]);
 
         self::assertSame(
-            [NoopMessengerMiddleware::class, OpenTelemetryMetricsMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class],
-            \array_slice($this->messengerMiddlewareClasses($this->eventBus($container)), -4),
+            [OpenTelemetryMetricsMiddleware::class, NoopMessengerMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class],
+            array_values(array_intersect($this->messengerMiddlewareClasses($this->eventBus($container)), [OpenTelemetryMetricsMiddleware::class, NoopMessengerMiddleware::class, SendMessageMiddleware::class, HandleMessageMiddleware::class])),
         );
         self::assertContains(OpenTelemetryMetricsMiddleware::class, $this->messengerMiddlewareClasses($container->get('messenger.default_bus')));
     }
@@ -610,5 +639,34 @@ final class BundleBootTest extends TestCase
             static fn (object $middleware): string => $middleware::class,
             $middleware,
         );
+    }
+
+    public function testOwnSpanProcessorsAndSamplerAreUsed(): void
+    {
+        $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';
+        $_SERVER['OTEL_TRACES_EXPORTER'] = 'none';
+        Globals::reset();
+
+        try {
+            $this->boot(['traces' => ['span_processors' => [TenantSpanProcessor::class], 'sampler' => AlwaysOnSampler::class]]);
+
+            $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('any')->startSpan();
+            self::assertInstanceOf(ReadableSpanInterface::class, $span);
+            self::assertSame('acme', $span->getAttribute('app.tenant'));
+        } finally {
+            unset($_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'], $_SERVER['OTEL_TRACES_EXPORTER']);
+            Globals::reset();
+        }
+    }
+
+    public function testPoolWithEarlyExpirationWorks(): void
+    {
+        $container = $this->boot([], [], ['cache' => ['pools' => ['app.early' => ['adapter' => 'cache.adapter.filesystem', 'tags' => true, 'early_expiration_message_bus' => 'messenger.default_bus']]]]);
+        $testContainer = $container->get('test.service_container');
+        self::assertInstanceOf(\Symfony\Component\DependencyInjection\ContainerInterface::class, $testContainer);
+        $pool = $testContainer->get('app.early');
+        self::assertInstanceOf(CacheInterface::class, $pool);
+
+        self::assertSame('value', $pool->get('key'.bin2hex(random_bytes(4)), static fn (): string => 'value'));
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Doctrine\Middleware;
 
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Driver\API\PostgreSQL\ExceptionConverter as PostgreSQLExceptionConverter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSystemResolver;
@@ -53,6 +55,36 @@ final class DbSystemResolverTest extends TestCase
         $params = ['driver' => 'pdo_sqlite', 'host' => 'localhost', 'path' => '/var/data.db'];
 
         self::assertNull(DbSystemResolver::serverAddress($params));
+        self::assertNull(DbSystemResolver::serverPort($params));
+    }
+
+    public function testTheDriversOwnFamilyWinsOverTheParams(): void
+    {
+        $driver = $this->createStub(Driver::class);
+        $driver->method('getExceptionConverter')->willReturn(new PostgreSQLExceptionConverter());
+
+        self::assertSame('postgresql', DbSystemResolver::forDriver($driver, ['driver' => 'pdo_mysql', 'driverClass' => 'App\\Driver']), 'DoctrineBundle fills in pdo_mysql by default');
+    }
+
+    public function testMariaDbIsRecognisedFromTheOpenConnection(): void
+    {
+        $connection = new class {
+            public function getServerVersion(): string
+            {
+                return '11.4.2-MariaDB-ubu2404';
+            }
+        };
+
+        self::assertSame('mariadb', DbSystemResolver::forConnection('mysql', $connection));
+        self::assertSame('postgresql', DbSystemResolver::forConnection('postgresql', $connection));
+        self::assertSame('mysql', DbSystemResolver::forConnection('mysql', new \stdClass()));
+    }
+
+    public function testUnixSocketIsTheServerAddress(): void
+    {
+        $params = ['driver' => 'pdo_mysql', 'host' => 'localhost', 'port' => 3306, 'unix_socket' => '/run/mysqld/mysqld.sock'];
+
+        self::assertSame('/run/mysqld/mysqld.sock', DbSystemResolver::serverAddress($params));
         self::assertNull(DbSystemResolver::serverPort($params));
     }
 }

@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class ServiceNameCheck implements CheckInterface
+final class ServiceNameCheck implements SdkEnvironmentCheckInterface
 {
     public function name(): string
     {

@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Mailer;
 
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\StatusCode;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Decorates {@see MailerInterface} to emit a PRODUCER "create" span around send().
@@ -57,6 +57,7 @@ final class TraceableMailer implements MailerInterface, ResetInterface
             ->spanBuilder($spanName)
             ->setSpanKind(SpanKind::KIND_PRODUCER)
             ->setAttribute('messaging.system', 'symfony_mailer')
+            ->setAttribute('messaging.system.name', 'symfony_mailer')
             ->setAttribute('messaging.operation.name', 'create')
             ->setAttribute('messaging.operation.type', 'create');
 
@@ -77,19 +78,16 @@ final class TraceableMailer implements MailerInterface, ResetInterface
         }
 
         $span = $builder->startSpan();
-        $scope = $span->activate();
+        $open = OpenSpan::activate($this, $span);
 
         try {
             $this->decorated->send($message, $envelope);
         } catch (\Throwable $e) {
-            $span->recordException($e);
-            $span->setAttribute('error.type', ErrorTypeResolver::resolve($e));
-            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+            SpanFailure::record($span, $e);
 
             throw $e;
         } finally {
-            $scope->detach();
-            $span->end();
+            $open->end();
         }
     }
 

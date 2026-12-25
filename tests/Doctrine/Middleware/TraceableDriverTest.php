@@ -6,7 +6,9 @@ namespace Traceway\OpenTelemetryBundle\Tests\Doctrine\Middleware;
 
 use Doctrine\DBAL\Driver as DriverInterface;
 use Doctrine\DBAL\Driver\Connection;
+use Doctrine\DBAL\Driver\Exception as DriverException;
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableDriver;
@@ -95,5 +97,72 @@ final class TraceableDriverTest extends TestCase
         self::assertArrayNotHasKey('db.namespace', $attributes);
         self::assertArrayNotHasKey('server.address', $attributes);
         self::assertArrayNotHasKey('server.port', $attributes);
+    }
+
+    public function testFailedConnectionIsRecorded(): void
+    {
+        $failure = new class('Connection refused', 2002) extends \Exception implements DriverException {
+            public function getSQLState(): ?string
+            {
+                return 'HY000';
+            }
+        };
+        $inner = $this->createStub(DriverInterface::class);
+        $inner->method('connect')->willThrowException($failure);
+
+        try {
+            (new TraceableDriver($inner, 'test', false))->connect(['driver' => 'pdo_mysql', 'dbname' => 'shop', 'host' => 'db.local']);
+            self::fail('the exception reaches the caller');
+        } catch (DriverException) {
+        }
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame('CONNECT shop', $span->getName());
+        self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
+        self::assertSame('2002', $span->getAttributes()->get('db.response.status_code'), 'the MySQL error number, not SQLSTATE');
+        self::assertSame('db.local', $span->getAttributes()->get('server.address'));
+    }
+
+    public function testFailedConnectionOfAnUntracedPollLoopStaysQuiet(): void
+    {
+        $inner = $this->createStub(DriverInterface::class);
+        $inner->method('connect')->willThrowException(new \RuntimeException('down'));
+
+        try {
+            (new TraceableDriver($inner, 'test', false, onlyWithParent: true))->connect(['driver' => 'pdo_mysql']);
+        } catch (\RuntimeException) {
+        }
+
+        self::assertSame([], $this->exporter->getSpans());
+    }
+
+    public function testStatementTheServerRejectsWhilePreparingIsRecorded(): void
+    {
+        $connection = $this->createStub(Connection::class);
+        $connection->method('prepare')->willThrowException(new \RuntimeException('no such table'));
+        $inner = $this->createStub(DriverInterface::class);
+        $inner->method('connect')->willReturn($connection);
+
+        try {
+            (new TraceableDriver($inner, 'test', false))->connect(['driver' => 'pdo_pgsql'])->prepare('SELECT * FROM missing WHERE id = ?');
+            self::fail('the exception reaches the caller');
+        } catch (\RuntimeException) {
+        }
+
+        self::assertCount(1, $this->exporter->getSpans());
+        self::assertSame('SELECT missing', $this->exporter->getSpans()[0]->getName());
+        self::assertSame(StatusCode::STATUS_ERROR, $this->exporter->getSpans()[0]->getStatus()->getCode());
+    }
+
+    public function testANumericDatabaseNameIsAccepted(): void
+    {
+        $inner = $this->createStub(DriverInterface::class);
+        $connection = $this->createStub(Connection::class);
+        $connection->method('exec')->willReturn(1);
+        $inner->method('connect')->willReturn($connection);
+
+        (new TraceableDriver($inner, 'test', false))->connect(['driver' => 'pdo_mysql', 'dbname' => 2024])->exec('SELECT 1');
+
+        self::assertSame('2024', $this->exporter->getSpans()[0]->getAttributes()->get('db.namespace'));
     }
 }

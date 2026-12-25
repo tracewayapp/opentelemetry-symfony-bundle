@@ -42,10 +42,21 @@ final class TracerProviderCheck implements CheckInterface
                 );
             }
 
+            if ('true' === strtolower($context->env->get('OTEL_SDK_DISABLED') ?? '')) {
+                return CheckResult::warning(
+                    $this->name(),
+                    'TracerProvider is Noop because OTEL_SDK_DISABLED=true',
+                    'Unset OTEL_SDK_DISABLED to export telemetry.',
+                    ['class' => $class],
+                );
+            }
+
             return CheckResult::error(
                 $this->name(),
                 'TracerProvider is NoopTracerProvider — spans are silently dropped',
-                'Set OTEL_PHP_AUTOLOAD_ENABLED=true and ensure open-telemetry/sdk is installed. Without these, the bundle generates spans but they go nowhere.',
+                'true' === strtolower($context->env->get('OTEL_PHP_AUTOLOAD_ENABLED') ?? '')
+                    ? 'OTEL_PHP_AUTOLOAD_ENABLED is set, so the SDK started and failed to configure itself. Look for "OpenTelemetry: [warning]" in the PHP error log, and check that the exporter\'s package is installed.'
+                    : 'Set OTEL_PHP_AUTOLOAD_ENABLED=true, or open_telemetry.sdk.autoload_enabled: true. Without it, the bundle generates spans but they go nowhere.',
                 ['class' => $class],
             );
         }

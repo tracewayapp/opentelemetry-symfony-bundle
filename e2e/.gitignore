@@ -2,3 +2,6 @@
 /var/
 /output/
 composer.lock
+/conformance/vendor/
+/conformance/var/
+/conformance/output/

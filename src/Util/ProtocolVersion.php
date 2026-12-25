@@ -22,7 +22,9 @@ final class ProtocolVersion
             '' => null,
             '2.0' => '2',
             '3.0' => '3',
-            default => $version,
+            '1.0', '1.1', '2', '3' => $version,
+            // The client names the version, and some servers pass on HTTP/1.99.
+            default => null,
         };
     }
 

@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+
 jobs:
   cs:
     name: Coding Standards
@@ -120,7 +123,7 @@ jobs:
           # bootstrap converts native E_DEPRECATED into the same channel.
           # Latest stable Symfony minor.
           - php: '8.5'
-            symfony: '8.1.*'
+            symfony: '8.2.*'
             dbal: '^4.0'
             phpunit: '^13.0'
             coverage: false
@@ -133,6 +136,11 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: ${{ matrix.coverage && 'xdebug' || 'none' }}
+
+      # Symfony AI needs PHP 8.2 and Symfony 7.3; its tests are skipped without it.
+      - name: Drop packages without support for this Symfony version
+        if: ${{ matrix.symfony == '6.4.*' }}
+        run: composer remove --dev --no-update symfony/ai-agent symfony/ai-platform
 
       - name: Restrict Symfony version
         run: |

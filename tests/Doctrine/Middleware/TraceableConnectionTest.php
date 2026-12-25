@@ -13,6 +13,8 @@ use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbTracingOptions;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\StatementTracer;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
@@ -39,15 +41,7 @@ final class TraceableConnectionTest extends TestCase
 
         $this->setUpOTel();
         $this->inner = $this->createStub(Connection::class);
-        $this->connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4(
-            $this->inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-        );
+        $this->connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app_db', 'localhost', 3306));
     }
 
     protected function tearDown(): void
@@ -254,15 +248,7 @@ final class TraceableConnectionTest extends TestCase
 
     public function testSpanNameIsLowCardinalityForLongSql(): void
     {
-        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4(
-            $this->inner,
-            'test-tracer',
-            true,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-        );
+        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', true), 'mysql', 'app_db', 'localhost', 3306));
 
         $this->inner->method('exec')->willReturn(0);
         $longSql = 'SELECT id, name, email, phone, address, city, state, zip, country FROM very_long_table_name WHERE active = 1 AND verified = 1 AND role = "admin"';
@@ -275,15 +261,7 @@ final class TraceableConnectionTest extends TestCase
 
     public function testSpanNameWithoutDbName(): void
     {
-        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4(
-            $this->inner,
-            'test-tracer',
-            false,
-            'sqlite',
-            null,
-            null,
-            null,
-        );
+        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'sqlite', null, null, null));
 
         $this->inner->method('exec')->willReturn(0);
         $connection->exec('CREATE TABLE test (id INTEGER PRIMARY KEY)');
@@ -304,7 +282,7 @@ final class TraceableConnectionTest extends TestCase
         $inner = $this->createStub(Connection::class);
         $inner->method('beginTransaction')->willThrowException(new \RuntimeException('Lock wait timeout'));
 
-        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, 'test-tracer', false, 'mysql', 'app_db', 'localhost', 3306);
+        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app_db', 'localhost', 3306));
 
         try {
             $connection->beginTransaction();
@@ -324,7 +302,7 @@ final class TraceableConnectionTest extends TestCase
         $inner = $this->createStub(Connection::class);
         $inner->method('commit')->willThrowException(new \RuntimeException('Commit failed'));
 
-        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, 'test-tracer', false, 'mysql', 'app_db', 'localhost', 3306);
+        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app_db', 'localhost', 3306));
 
         try {
             $connection->commit();
@@ -344,7 +322,7 @@ final class TraceableConnectionTest extends TestCase
         $inner = $this->createStub(Connection::class);
         $inner->method('rollBack')->willThrowException(new \RuntimeException('Rollback failed'));
 
-        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, 'test-tracer', false, 'mysql', 'app_db', 'localhost', 3306);
+        $connection = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app_db', 'localhost', 3306));
 
         try {
             $connection->rollBack();
@@ -481,28 +459,11 @@ final class TraceableConnectionTest extends TestCase
 
     private function connectionWithParentGate(): \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4
     {
-        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4(
-            $this->inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-            true,
-        );
+        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', false, onlyWithParent: true), 'mysql', 'app_db', 'localhost', 3306));
     }
 
     private function connectionWithStatements(bool $recordStatements): \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4
     {
-        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4(
-            $this->inner,
-            'test-tracer',
-            $recordStatements,
-            'mysql',
-            'app_db',
-            'localhost',
-            3306,
-        );
+        return new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableConnectionDbal4($this->inner, new StatementTracer(new DbTracingOptions('test-tracer', $recordStatements), 'mysql', 'app_db', 'localhost', 3306));
     }
 }

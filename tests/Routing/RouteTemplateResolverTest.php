@@ -217,4 +217,14 @@ final class RouteTemplateResolverTest extends TestCase
 
         self::assertSame('/api/items/{id}', $resolver->resolve($request));
     }
+
+    public function testTheClientCannotSpellTheBasePathInItsOwnWay(): void
+    {
+        $request = Request::create('/%73h%6Fp/foo/1', server: ['SCRIPT_NAME' => '/shop/index.php', 'SCRIPT_FILENAME' => '/app/shop/index.php', 'PHP_SELF' => '/shop/index.php']);
+        $request->attributes->set('_route', 'foo');
+        $request->attributes->set('_route_params', ['id' => '1']);
+
+        self::assertSame('/%73h%6Fp', $request->getBasePath());
+        self::assertSame('/shop/foo/{id}', (new RouteTemplateResolver())->resolve($request));
+    }
 }

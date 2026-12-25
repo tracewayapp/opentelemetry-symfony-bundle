@@ -23,7 +23,7 @@ final class MeteredConnectionDbal4 extends AbstractConnectionMiddleware
 
     public function prepare(string $sql): Statement
     {
-        return new MeteredStatementDbal4(parent::prepare($sql), $this->recorder, $sql);
+        return new MeteredStatementDbal4($this->meteredOnFailure($sql, fn (): Statement => parent::prepare($sql)), $this->recorder, $sql);
     }
 
     public function query(string $sql): Result

@@ -8,6 +8,7 @@ use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 
 final class CheckRunner
 {
@@ -46,6 +47,17 @@ final class CheckRunner
                     $check->label(),
                     $check->group(),
                     CheckResult::skipped($check->name(), 'skipped by --skip-network'),
+                );
+
+                continue;
+            }
+
+            if ($check instanceof SdkEnvironmentCheckInterface && $this->env->has('OTEL_CONFIG_FILE')) {
+                $completed[] = new CompletedCheck(
+                    $check->name(),
+                    $check->label(),
+                    $check->group(),
+                    CheckResult::skipped($check->name(), 'OTEL_CONFIG_FILE is set, so the SDK ignores its other variables'),
                 );
 
                 continue;

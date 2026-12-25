@@ -4,11 +4,69 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Driver\API\IBMDB2;
+use Doctrine\DBAL\Driver\API\MySQL;
+use Doctrine\DBAL\Driver\API\OCI;
+use Doctrine\DBAL\Driver\API\PostgreSQL;
+use Doctrine\DBAL\Driver\API\SQLite;
+use Doctrine\DBAL\Driver\API\SQLSrv;
+
 /**
  * @internal Maps Doctrine connection params to stable db.system.name enum values.
  */
 final class DbSystemResolver
 {
+    private const FAMILIES = [
+        MySQL\ExceptionConverter::class => 'mysql',
+        PostgreSQL\ExceptionConverter::class => 'postgresql',
+        SQLite\ExceptionConverter::class => 'sqlite',
+        SQLSrv\ExceptionConverter::class => 'microsoft.sql_server',
+        OCI\ExceptionConverter::class => 'oracle.db',
+        IBMDB2\ExceptionConverter::class => 'ibm.db2',
+    ];
+
+    /**
+     * The driver knows its own family even when the params do not: DoctrineBundle fills in pdo_mysql next to a custom driver_class.
+     *
+     * @param array<string, mixed> $params
+     */
+    public static function forDriver(Driver $driver, array $params): string
+    {
+        try {
+            $family = self::FAMILIES[$driver->getExceptionConverter()::class] ?? null;
+        } catch (\Throwable) {
+            $family = null;
+        }
+
+        return null === $family || 'mysql' === $family && 'mariadb' === self::resolve($params) ? self::resolve($params) : $family;
+    }
+
+    /** Neither MySQL nor MariaDB is told apart by driver, and replica params carry no serverVersion; the open connection knows. */
+    public static function forConnection(string $dbSystem, object $connection): string
+    {
+        if ('mysql' !== $dbSystem || !method_exists($connection, 'getServerVersion')) {
+            return $dbSystem;
+        }
+
+        try {
+            $version = $connection->getServerVersion();
+        } catch (\Throwable) {
+            return $dbSystem;
+        }
+
+        return \is_string($version) && false !== stripos($version, 'mariadb') ? 'mariadb' : $dbSystem;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    public static function databaseName(array $params): ?string
+    {
+        // YAML reads "dbname: 2024" as a number.
+        return \is_scalar($params['dbname'] ?? null) ? (string) $params['dbname'] : null;
+    }
+
     /**
      * @param array<string, mixed> $params
      */
@@ -31,17 +89,27 @@ final class DbSystemResolver
     /**
      * @param array<string, mixed> $params
      */
-    public static function serverAddress(array $params): ?string
+    public static function serverAddress(array $params, ?string $dbSystem = null): ?string
     {
-        return self::isNetworked($params) && isset($params['host']) && \is_string($params['host']) ? $params['host'] : null;
+        if (!self::isNetworked($params, $dbSystem)) {
+            return null;
+        }
+
+        foreach (['unix_socket', 'host'] as $name) {
+            if (isset($params[$name]) && \is_string($params[$name]) && '' !== $params[$name]) {
+                return $params[$name];
+            }
+        }
+
+        return null;
     }
 
     /**
      * @param array<string, mixed> $params
      */
-    public static function serverPort(array $params): ?int
+    public static function serverPort(array $params, ?string $dbSystem = null): ?int
     {
-        return self::isNetworked($params) && isset($params['port']) && is_numeric($params['port']) ? (int) $params['port'] : null;
+        return self::isNetworked($params, $dbSystem) && empty($params['unix_socket']) && isset($params['port']) && is_numeric($params['port']) ? (int) $params['port'] : null;
     }
 
     /**
@@ -49,8 +117,8 @@ final class DbSystemResolver
      *
      * @param array<string, mixed> $params
      */
-    private static function isNetworked(array $params): bool
+    private static function isNetworked(array $params, ?string $dbSystem): bool
     {
-        return 'sqlite' !== self::resolve($params);
+        return 'sqlite' !== ($dbSystem ?? self::resolve($params));
     }
 }

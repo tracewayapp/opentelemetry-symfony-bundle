@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Tests\XRay;
 
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Trace\NoopTracerProvider;
 use OpenTelemetry\API\Trace\Propagation\TraceContextPropagator;
 use OpenTelemetry\Context\Propagation\MultiTextMapPropagator;
 use PHPUnit\Framework\TestCase;
@@ -61,6 +62,19 @@ final class XRayBootstrapperTest extends TestCase
         $propagator = Globals::propagator();
 
         self::assertInstanceOf(MultiTextMapPropagator::class, $propagator);
+        self::assertContains('baggage', $propagator->fields(), 'as with the default w3c propagator');
+    }
+
+    public function testDisabledSdkStaysDisabled(): void
+    {
+        $_SERVER['OTEL_SDK_DISABLED'] = 'true';
+
+        try {
+            new XRayBootstrapper('xray', 'xray');
+            self::assertInstanceOf(NoopTracerProvider::class, Globals::tracerProvider());
+        } finally {
+            unset($_SERVER['OTEL_SDK_DISABLED']);
+        }
     }
 
     public function testXRayPropagatorInjectsXAmznTraceIdHeader(): void

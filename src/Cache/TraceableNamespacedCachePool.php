@@ -17,12 +17,14 @@ final class TraceableNamespacedCachePool extends TraceableCachePool implements N
         CacheItemPoolInterface $pool,
         string $tracerName,
         string $poolName,
+        bool $onlyWithParent = false,
+        int $minDurationMs = 0,
     ) {
         if (!$pool instanceof NamespacedPoolInterface) {
             throw new \LogicException(\sprintf('Pool "%s" does not implement NamespacedPoolInterface.', $poolName));
         }
 
-        parent::__construct($pool, $tracerName, $poolName);
+        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs);
     }
 
     public function withSubNamespace(string $namespace): static

@@ -10,6 +10,8 @@ use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbTracingOptions;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\StatementTracer;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 /**
@@ -44,16 +46,7 @@ final class TraceableStatementTest extends TestCase
         $inner = $this->createStub(Statement::class);
         $inner->method('execute')->willReturn($innerResult);
 
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4(
-            $inner,
-            'test-tracer',
-            true,
-            'postgresql',
-            'my_db',
-            'db.example.com',
-            5432,
-            'SELECT * FROM orders WHERE user_id = ?',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', true), 'postgresql', 'my_db', 'db.example.com', 5432), 'SELECT * FROM orders WHERE user_id = ?');
 
         $result = $statement->execute();
 
@@ -79,16 +72,7 @@ final class TraceableStatementTest extends TestCase
         $inner = $this->createStub(Statement::class);
         $inner->method('execute')->willThrowException(new \RuntimeException('Deadlock'));
 
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4(
-            $inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app',
-            null,
-            null,
-            'UPDATE accounts SET balance = balance - 100',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app', null, null), 'UPDATE accounts SET balance = balance - 100');
 
         try {
             $statement->execute();
@@ -106,16 +90,7 @@ final class TraceableStatementTest extends TestCase
         $inner = $this->createStub(Statement::class);
         $inner->method('execute')->willReturn($this->createStub(Result::class));
 
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4(
-            $inner,
-            'test-tracer',
-            true,
-            'mysql',
-            'app',
-            null,
-            null,
-            'UPDATE accounts SET balance = ? WHERE id = ?',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', true), 'mysql', 'app', null, null), 'UPDATE accounts SET balance = ? WHERE id = ?');
 
         $statement->execute();
 
@@ -130,16 +105,7 @@ final class TraceableStatementTest extends TestCase
         $inner = $this->createStub(Statement::class);
         $inner->method('execute')->willReturn($this->createStub(Result::class));
 
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4(
-            $inner,
-            'test-tracer',
-            false,
-            'mysql',
-            'app',
-            null,
-            null,
-            'SELECT password FROM users WHERE email = ?',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'mysql', 'app', null, null), 'SELECT password FROM users WHERE email = ?');
 
         $statement->execute();
 
@@ -154,16 +120,7 @@ final class TraceableStatementTest extends TestCase
         $inner = $this->createStub(Statement::class);
         $inner->method('execute')->willReturn($this->createStub(Result::class));
 
-        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4(
-            $inner,
-            'test-tracer',
-            false,
-            'sqlite',
-            null,
-            null,
-            null,
-            'INSERT INTO logs (message) VALUES (?)',
-        );
+        $statement = new \Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableStatementDbal4($inner, new StatementTracer(new DbTracingOptions('test-tracer', false), 'sqlite', null, null, null), 'INSERT INTO logs (message) VALUES (?)');
 
         $statement->execute();
 

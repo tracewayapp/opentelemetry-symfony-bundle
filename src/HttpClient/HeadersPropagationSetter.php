@@ -26,6 +26,9 @@ final class HeadersPropagationSetter implements PropagationSetterInterface
      */
     public function set(&$carrier, string $key, string $value): void
     {
-        $carrier[$key] = $value;
+        // The SDK decodes baggage keys without encoding them again, so an incoming header could break the outgoing request.
+        if (false === strpbrk($value, "\r\n\0")) {
+            $carrier[$key] = $value;
+        }
     }
 }

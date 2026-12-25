@@ -8,7 +8,9 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Traceway\OpenTelemetryBundle\EventSubscriber\OtelLoggerFlushSubscriber;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OtelMetricsFlushSubscriber;
+use Traceway\OpenTelemetryBundle\EventSubscriber\OtelTracesFlushSubscriber;
 use Traceway\OpenTelemetryBundle\Metrics\MetricFlusherInterface;
 
 final class OtelMetricsFlushSubscriberTest extends TestCase
@@ -36,8 +38,15 @@ final class OtelMetricsFlushSubscriberTest extends TestCase
 
     public function testRunsAfterEverythingElseThatCouldRecordAMeasurement(): void
     {
-        foreach (OtelMetricsFlushSubscriber::getSubscribedEvents() as $listener) {
-            self::assertSame(-1024, $listener[1]);
+        $events = OtelMetricsFlushSubscriber::getSubscribedEvents();
+        self::assertSame(-1024, $events[KernelEvents::TERMINATE][1]);
+        self::assertSame(-1024, $events[ConsoleEvents::TERMINATE][1]);
+    }
+
+    public function testIdleWorkersFlushBeforeSymfonyWaitsForPostgreSql(): void
+    {
+        foreach ([OtelMetricsFlushSubscriber::class, OtelLoggerFlushSubscriber::class, OtelTracesFlushSubscriber::class] as $subscriber) {
+            self::assertGreaterThan(0, $subscriber::getSubscribedEvents()[WorkerRunningEvent::class][1], 'PostgreSqlNotifyOnIdleListener blocks at priority 0');
         }
     }
 

@@ -16,6 +16,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver;
+use Symfony\Component\HttpKernel\Controller\ControllerReference;
 use Symfony\Component\HttpKernel\Controller\ControllerResolver;
 use Symfony\Component\HttpKernel\Event\ControllerArgumentsEvent;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
@@ -23,13 +24,16 @@ use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\HttpKernel\Fragment\InlineFragmentRenderer;
 use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\EventDispatcher\Event;
 use Traceway\OpenTelemetryBundle\EventDispatcher\TraceableEventDispatcher;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\ArticleController;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\FailingFragment;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\ResettableEventDispatcher;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
@@ -209,8 +213,62 @@ final class TraceableEventDispatcherTest extends TestCase
         $controller = $this->span('closure');
         self::assertSame(StatusCode::STATUS_ERROR, $controller->getStatus()->getCode());
         self::assertSame(\LogicException::class, $controller->getAttributes()->get('error.type'));
-        self::assertCount(1, $controller->getEvents(), 'the exception is recorded');
+        self::assertCount(0, $controller->getEvents(), 'the request span records the exception, once');
+        self::assertCount(1, $this->span('GET')->getEvents());
         self::assertSame($this->span('GET')->getSpanId(), $this->span('kernel.exception')->getParentSpanId(), 'the controller span is closed before the exception is handled');
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testAnExceptionTurnedIntoAClientErrorDoesNotMarkItsStep(): void
+    {
+        $this->inner->addListener(KernelEvents::EXCEPTION, static fn (ExceptionEvent $event) => $event->setResponse(new Response('', 409)));
+
+        $this->handle(static fn () => throw new \DomainException('out of stock'));
+
+        $controller = $this->span('closure');
+        self::assertSame(StatusCode::STATUS_UNSET, $controller->getStatus()->getCode());
+        self::assertNull($controller->getAttributes()->get('error.type'));
+        self::assertLessThanOrEqual($this->span('kernel.exception')->getStartEpochNanos(), $controller->getEndEpochNanos(), 'it ends when the exception left it, not when its status was settled');
+    }
+
+    public function testAFailingExceptionListenerSettlesEveryHeldStep(): void
+    {
+        $this->inner->addListener(KernelEvents::EXCEPTION, static fn () => throw new \RuntimeException('handler down'));
+
+        try {
+            $this->handle(static fn () => throw new \LogicException('bug'));
+            self::fail('the exception reaches the caller');
+        } catch (\RuntimeException) {
+        }
+
+        self::assertSame(\LogicException::class, $this->span('closure')->getAttributes()->get('error.type'));
+        self::assertSame(\RuntimeException::class, $this->span('kernel.exception')->getAttributes()->get('error.type'));
+        self::assertCount(1, $this->span('kernel.exception')->getEvents(), 'no other span sees this exception');
+
+        // The kernel skips kernel.finish_request here; a worker resets the subscriber before the next request.
+        OpenSpan::closeAll();
+    }
+
+    public function testAnIgnoredFragmentErrorLeavesTheRunningControllerAlone(): void
+    {
+        $stack = new RequestStack();
+        $kernel = new HttpKernel($this->dispatcher, new ControllerResolver(), $stack, new ArgumentResolver());
+        $renderer = new InlineFragmentRenderer($kernel, $this->dispatcher);
+        $tracer = Globals::tracerProvider()->getTracer('test');
+
+        $request = Request::create('/page');
+        $request->attributes->set('_controller', static function (Request $request) use ($renderer, $tracer): Response {
+            $renderer->render(new ControllerReference(FailingFragment::class.'::render'), $request, ['ignore_errors' => true]);
+            $tracer->spanBuilder('later query')->startSpan()->end();
+
+            return new Response('page');
+        });
+        $kernel->terminate($request, $kernel->handle($request));
+
+        $controller = $this->span('closure');
+        self::assertSame(StatusCode::STATUS_UNSET, $controller->getStatus()->getCode(), 'the page was returned with a 200');
+        self::assertSame($controller->getSpanId(), $this->span('later query')->getParentSpanId());
+        self::assertSame(StatusCode::STATUS_ERROR, $this->span('FailingFragment::render')->getStatus()->getCode());
         self::assertNull(Context::storage()->scope());
     }
 

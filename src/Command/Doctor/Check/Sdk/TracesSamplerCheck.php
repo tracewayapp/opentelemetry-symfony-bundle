@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class TracesSamplerCheck implements CheckInterface
+final class TracesSamplerCheck implements SdkEnvironmentCheckInterface
 {
     private const KNOWN_SAMPLERS = [
         'always_on',
@@ -18,8 +18,6 @@ final class TracesSamplerCheck implements CheckInterface
         'parentbased_always_on',
         'parentbased_always_off',
         'parentbased_traceidratio',
-        'jaeger_remote',
-        'xray',
     ];
 
     public function name(): string
@@ -70,7 +68,7 @@ final class TracesSamplerCheck implements CheckInterface
         return CheckResult::error(
             $this->name(),
             \sprintf('OTEL_TRACES_SAMPLER = "%s" is not recognized', $sampler),
-            \sprintf('Expected one of: %s', implode(', ', self::KNOWN_SAMPLERS)),
+            \sprintf('Expected one of: %s. The PHP SDK has no other; it may ignore this value and sample everything, or fail to start.', implode(', ', self::KNOWN_SAMPLERS)),
             ['value' => $sampler, 'arg' => $arg],
         );
     }

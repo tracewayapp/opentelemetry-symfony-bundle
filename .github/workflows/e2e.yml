@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   e2e:
     name: Real OTLP export to collector
@@ -19,3 +22,17 @@ jobs:
 
       - name: Run E2E scenario
         run: bash e2e/run.sh
+
+  conformance:
+    name: Semantic conventions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Check all telemetry with Weaver
+        run: bash e2e/conformance/run.sh

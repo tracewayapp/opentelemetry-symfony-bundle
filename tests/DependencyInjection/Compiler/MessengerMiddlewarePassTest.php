@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
+use Traceway\OpenTelemetryBundle\Messenger\DispatchContextMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMetricsMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 
@@ -63,9 +64,9 @@ final class MessengerMiddlewarePassTest extends TestCase
         self::assertSame(
             [
                 'add_default_stamps_middleware',
-                'application_middleware',
                 self::TRACING_ID,
                 self::METRICS_ID,
+                'application_middleware',
                 'send_message',
                 'handle_message',
             ],
@@ -102,7 +103,7 @@ final class MessengerMiddlewarePassTest extends TestCase
         );
     }
 
-    public function testAppendsMiddlewareWhenDefaultMiddlewareIsDisabled(): void
+    public function testComesFirstWhenDefaultMiddlewareIsDisabled(): void
     {
         $container = $this->containerWithDefaultBus('default');
         $this->registerMiddleware($container, metrics: false);
@@ -114,7 +115,7 @@ final class MessengerMiddlewarePassTest extends TestCase
         $pass->process($container);
 
         self::assertSame(
-            ['application_middleware', self::TRACING_ID],
+            [self::TRACING_ID, 'application_middleware'],
             $this->middlewareIds($container, 'default.middleware'),
         );
     }
@@ -159,6 +160,23 @@ final class MessengerMiddlewarePassTest extends TestCase
         $pass->process($containerWithoutParameter);
 
         self::assertFalse($containerWithoutParameter->hasParameter('default.middleware'));
+    }
+
+    public function testGoesBetweenTheFrameworksMiddlewareAndTheApplications(): void
+    {
+        $container = $this->containerWithDefaultBus('default');
+        $this->registerMiddleware($container, metrics: false);
+        $container->register('open_telemetry.messenger.dispatch_context_middleware', DispatchContextMiddleware::class);
+        $container->setParameter('default.middleware', array_map(static fn (string $id): array => ['id' => $id], [
+            'add_default_stamps_middleware', 'dispatch_after_current_bus', 'failed_message_processing_middleware', 'doctrine_transaction', 'send_message', 'chain', 'handle_message',
+        ]));
+
+        (new MessengerMiddlewarePass())->process($container);
+
+        self::assertSame(
+            ['open_telemetry.messenger.dispatch_context_middleware', 'add_default_stamps_middleware', 'dispatch_after_current_bus', 'failed_message_processing_middleware', self::TRACING_ID, 'doctrine_transaction', 'send_message', 'chain', 'handle_message'],
+            $this->middlewareIds($container, 'default.middleware'),
+        );
     }
 
     public function testLeavesOtherBusesAloneByDefault(): void
@@ -257,5 +275,20 @@ final class MessengerMiddlewarePassTest extends TestCase
         $middleware = $container->getParameter($parameter);
 
         return array_column($middleware, 'id');
+    }
+
+    public function testABusThatListsTheTracingMiddlewareByHandKeepsDeferredMessagesInTheTraceToo(): void
+    {
+        $container = $this->containerWithBuses();
+        $this->registerMiddleware($container, metrics: false);
+        $container->register('open_telemetry.messenger.dispatch_context_middleware', DispatchContextMiddleware::class);
+        $container->setParameter('event.bus.middleware', [['id' => 'dispatch_after_current_bus'], ['id' => self::TRACING_ID], ['id' => 'handle_message']]);
+
+        (new MessengerMiddlewarePass())->process($container);
+
+        self::assertSame(
+            ['open_telemetry.messenger.dispatch_context_middleware', 'dispatch_after_current_bus', self::TRACING_ID, 'handle_message'],
+            $this->middlewareIds($container, 'event.bus.middleware'),
+        );
     }
 }

@@ -22,9 +22,10 @@ use Psr\Http\Message\ResponseInterface;
 use Traceway\OpenTelemetryBundle\HttpClient\HeadersPropagationSetter;
 use Traceway\OpenTelemetryBundle\HttpClient\HostExclusionTrait;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
-use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
+use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlParts;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
@@ -41,10 +42,16 @@ final class RequestTracer
 
     /**
      * @param string[] $excludedHosts
+     * @param string[] $capturedRequestHeaders
+     * @param string[] $capturedResponseHeaders
+     * @param string[] $propagateTo
      */
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
         array $excludedHosts = [],
+        private readonly array $capturedRequestHeaders = [],
+        private readonly array $capturedResponseHeaders = [],
+        private readonly array $propagateTo = [],
     ) {
         $this->excludedHosts = array_map('strtolower', array_values($excludedHosts));
     }
@@ -74,7 +81,8 @@ final class RequestTracer
             ->spanBuilder(HttpMethodResolver::spanNameMethod($method))
             ->setSpanKind(SpanKind::KIND_CLIENT)
             ->setAttribute(HttpAttributes::HTTP_REQUEST_METHOD, $normalizedMethod)
-            ->setAttribute(UrlAttributes::URL_FULL, UrlSanitizer::sanitizeUrl((string) $uri));
+            ->setAttribute(UrlAttributes::URL_FULL, UrlSanitizer::sanitizeUrl((string) $uri))
+            ->setAttributes(CapturedHeaders::attributes(CapturedHeaders::REQUEST, array_values($this->capturedRequestHeaders), static fn (string $name): array => array_values($request->getHeader($name))));
 
         if ($normalizedMethod !== $method) {
             $builder->setAttribute(HttpAttributes::HTTP_REQUEST_METHOD_ORIGINAL, $method);
@@ -106,6 +114,10 @@ final class RequestTracer
         $span = $builder->setParent($parent)->startSpan();
         $context = $span->storeInContext($parent)->with(self::inFlightKey(), true);
 
+        if (!self::isPropagatedTo($uri->getHost(), array_values($this->propagateTo))) {
+            return [$span, $request, $context];
+        }
+
         $headers = [];
         Globals::propagator()->inject($headers, HeadersPropagationSetter::instance(), $context);
         if (\is_array($headers)) {
@@ -127,6 +139,10 @@ final class RequestTracer
         $version = ProtocolVersion::fromServerProtocol($response->getProtocolVersion());
         if (null !== $version) {
             $span->setAttribute(NetworkAttributes::NETWORK_PROTOCOL_VERSION, $version);
+        }
+
+        if ([] !== $this->capturedResponseHeaders) {
+            $span->setAttributes(CapturedHeaders::attributes(CapturedHeaders::RESPONSE, array_values($this->capturedResponseHeaders), static fn (string $name): array => array_values($response->getHeader($name))));
         }
 
         $contentLength = $response->getHeaderLine('Content-Length');
@@ -162,9 +178,7 @@ final class RequestTracer
             }
         }
 
-        $span->recordException($e);
-        $span->setAttribute(ErrorAttributes::ERROR_TYPE, ErrorTypeResolver::resolve($e));
-        $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+        SpanFailure::record($span, $e);
     }
 
     public function reset(): void

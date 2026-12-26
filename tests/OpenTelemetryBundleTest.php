@@ -531,6 +531,32 @@ final class OpenTelemetryBundleTest extends TestCase
         );
     }
 
+    public function testConfigurationIsMergedIntoAVariableOfTheProcessEnvironment(): void
+    {
+        if (\PHP_ZTS) {
+            self::markTestSkipped('A threaded runtime shares its environment between requests.');
+        }
+
+        putenv(Variables::OTEL_RESOURCE_ATTRIBUTES.'=k8s.pod.name=shop-1,service.version=2.0');
+        putenv(Variables::OTEL_EXPORTER_OTLP_HEADERS.'=x-tenant=acme');
+
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.sdk.config', [
+            'enabled' => true,
+            'autoload_enabled' => false,
+            'use_putenv' => false,
+            'resource_attributes' => ['service.version' => '1.0'],
+            'exporter_otlp_headers' => ['Authorization' => 'api-key'],
+        ]);
+
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer($container);
+        $bundle->boot();
+
+        self::assertSame(['k8s.pod.name' => 'shop-1', 'service.version' => '1.0'], Configuration::getMap(Variables::OTEL_RESOURCE_ATTRIBUTES));
+        self::assertSame(['x-tenant' => 'acme', 'Authorization' => 'api-key'], Configuration::getMap(Variables::OTEL_EXPORTER_OTLP_HEADERS));
+    }
+
     protected function tearDown(): void
     {
         parent::tearDown();

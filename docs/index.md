@@ -111,7 +111,8 @@ such header by default.
 - **Prepare for production.** Review [deployment][deploy], [performance][perf],
   [data handling][privacy] and [semantic conventions][semconv].
 - **Check the evidence.** Read the [Symfony 8.2 test report][report], the
-  [4.3 verification results][results] and the [PHP 8.6 results][php86], or
+  [4.3 verification results][results], the [PHP 8.6 results][php86] and the
+  [reliability and standards results][reliability], or
   [run the checks locally][e2e].
 - **Upgrade.** Follow the guides for [2.0][v2], [3.0][v3], [4.0][v4] and
   [4.3][v43]. See the [changelog][changes] for individual releases.
@@ -139,6 +140,7 @@ such header by default.
 [report]: production-test-results.md
 [results]: 4.3.md#verification
 [php86]: php-8.6-test-results.md
+[reliability]: reliability-test-results.md
 [e2e]: ../e2e/README.md
 [v2]: ../UPGRADE-2.0.md
 [v3]: ../UPGRADE-3.0.md

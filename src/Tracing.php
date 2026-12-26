@@ -46,7 +46,7 @@ final class Tracing implements TracingInterface, ResetInterface
         $span = $this->getTracer()
             ->spanBuilder(Utf8::scrub($name))
             ->setSpanKind($kind)
-            ->setAttributes($attributes)
+            ->setAttributes([] === $attributes ? [] : Utf8::attributes($attributes))
             ->startSpan();
 
         $open = OpenSpan::activate($this, $span);

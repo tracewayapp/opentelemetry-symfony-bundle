@@ -26,7 +26,7 @@ final class SpanCustomization
 
         try {
             foreach ($this->providers as $provider) {
-                $span->setAttributes($provider->attributes($subject));
+                $span->setAttributes(Utf8::attributes($provider->attributes($subject)));
             }
             foreach ($this->resolvers as $resolver) {
                 $custom = $resolver->resolve($subject, $name);

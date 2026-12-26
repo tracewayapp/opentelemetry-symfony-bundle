@@ -297,7 +297,13 @@ final class OpenTelemetryBundle extends Bundle
             $new[] = \sprintf('%1$s=%2$s', $key, rawurlencode($value));
         }
 
-        $this->setEnvVariable($name, implode(',', $new), $usePutEnv);
+        // The SDK reads getenv() before $_SERVER, so a variable of the process environment hides the merged value.
+        $isHidden = !$usePutEnv && false !== getenv($name);
+        if ($isHidden && \PHP_ZTS) {
+            self::logWarning(\sprintf('%1$s is set in the process environment, which hides the values configured under "open_telemetry.sdk". Add them to that variable or set "sdk.use_putenv" to true.', $name));
+        }
+
+        $this->setEnvVariable($name, implode(',', $new), $usePutEnv || ($isHidden && !\PHP_ZTS));
     }
 
     private function setEnvVariable(string $name, string $value, bool $usePutEnv): void

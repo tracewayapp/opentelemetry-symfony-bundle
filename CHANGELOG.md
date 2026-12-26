@@ -31,6 +31,12 @@ See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
   explicit OTLP/HTTP test export and a Collector recovery counter.
 - Add a PHP 8.6 CI job, a queued-message upgrade check, relative performance
   checks and a scheduled 100,000-request worker run.
+- Apply `sdk.resource_attributes` and `sdk.exporter_otlp_headers` when the
+  process environment already defines the variable. Threaded runtimes log
+  a warning and still need `sdk.use_putenv`.
+- Keep an invalid UTF-8 attribute key passed to `TracingInterface::trace()`
+  or returned by a span attribute provider from dropping the export batch.
+  Empty keys are skipped.
 
 The [4.3 upgrade guide][upgrade] covers the earlier changes included
 in this release, including the defaults that affect existing applications.

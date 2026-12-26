@@ -146,8 +146,13 @@ Configuring the `sdk` section enables it unless you explicitly set
 `enabled: false`. The bundle merges these maps with `OTEL_RESOURCE_ATTRIBUTES`
 and `OTEL_EXPORTER_OTLP_HEADERS`. The bundle's value wins for duplicate keys.
 
-By default the bundle writes to `$_SERVER` and `$_ENV`. Keep `sdk.use_putenv`
-disabled in threaded runtimes because `putenv()` changes process-wide state.
+By default the bundle writes to `$_SERVER` and `$_ENV`. The SDK reads the
+process environment first. If your container already sets one of these
+variables, the bundle also updates the process environment on non-threaded
+PHP builds. On threaded builds such as FrankenPHP it logs a warning and
+leaves the variable alone, because `putenv()` changes state shared by all
+threads. Add the values to the variable itself, or set `sdk.use_putenv` if
+every application in the process uses the same values.
 
 ## When the Collector Is Down
 

@@ -127,6 +127,38 @@ workers to finish their active messages and stop.
 $ APP_ENV=prod php bin/console messenger:stop-workers
 ```
 
+## Code That Runs in Fibers
+
+OpenTelemetry keeps one active context per [Fiber][fibers]. When traced
+code such as a query runs in a Fiber that has no context yet, the SDK
+raises a PHP warning. Symfony's debug mode turns that warning into an
+exception, so the request fails in development and succeeds in production.
+
+On a non-threaded PHP build with the FFI extension, let the SDK follow
+Fibers by setting `OTEL_PHP_FIBERS_ENABLED=true`. Other SAPIs than the CLI
+also need `vendor/autoload.php` preloaded when `ffi.enable` is `preload`.
+
+Threaded builds such as FrankenPHP can't use that option. Activate the
+surrounding context at the start of the Fiber instead.
+
+```php
+use OpenTelemetry\Context\Context;
+
+$context = Context::getCurrent();
+$fiber = new \Fiber(static function () use ($context, $work): mixed {
+    $scope = $context->activate();
+
+    try {
+        return $work();
+    } finally {
+        $scope->detach();
+    }
+});
+```
+
+Spans started inside `$work` then become children of the span that was
+active when you created the Fiber.
+
 ## Verify the Deployment
 
 1. Run the container checks and [diagnostics][doctor] with the production
@@ -168,4 +200,5 @@ Review it before attaching it to a support request.
 [temporality]: docs/metrics.md#choosing-a-temporality
 [flush]: docs/metrics.md#when-measurements-are-exported
 [messenger]: https://symfony.com/doc/current/messenger.html#deploying-to-production
+[fibers]: https://www.php.net/manual/en/language.fibers.php
 [doctor]: docs/doctor.md

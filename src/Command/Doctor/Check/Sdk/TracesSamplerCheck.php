@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
+use OpenTelemetry\SDK\Common\Configuration\Parser\RatioParser;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
@@ -48,10 +49,25 @@ final class TracesSamplerCheck implements SdkEnvironmentCheckInterface
             );
         }
 
+        $sampler = strtolower($sampler);
+        if (null !== $arg && \in_array($sampler, ['traceidratio', 'parentbased_traceidratio'], true)) {
+            try {
+                RatioParser::parse($arg);
+            } catch (\InvalidArgumentException|\RangeException) {
+                return CheckResult::error(
+                    $this->name(),
+                    'OTEL_TRACES_SAMPLER_ARG is outside the valid sampling range.',
+                    'Set a number from 0 to 1. For example, use 0.1 to sample about 10% of root traces.',
+                );
+            }
+        }
+
         if ('always_off' === $sampler || 'parentbased_always_off' === $sampler) {
             return CheckResult::warning(
                 $this->name(),
-                \sprintf('OTEL_TRACES_SAMPLER = %s — no spans will be sampled', $sampler),
+                'always_off' === $sampler
+                    ? 'OTEL_TRACES_SAMPLER = always_off — no spans will be sampled'
+                    : 'OTEL_TRACES_SAMPLER = parentbased_always_off — root spans are dropped, sampled parents are followed',
                 'Use parentbased_traceidratio with OTEL_TRACES_SAMPLER_ARG=0.1 (or your desired ratio) instead of always_off if you want partial sampling.',
                 ['value' => $sampler, 'arg' => $arg],
             );

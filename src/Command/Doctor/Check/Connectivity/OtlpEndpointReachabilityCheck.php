@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Connectivity;
 
+use OpenTelemetry\SDK\Common\Configuration\Parser\MapParser;
 use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -45,16 +46,13 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
             );
         }
 
-        if (!class_exists(HttpClient::class)) {
+        $protocol = $context->traceProtocol() ?? 'http/protobuf';
+        if ('grpc' !== $protocol && null === $this->httpClient && !class_exists(HttpClient::class)) {
             return CheckResult::skipped(
                 $this->name(),
                 'symfony/http-client not installed; cannot probe reachability',
             );
         }
-
-        $protocol = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL')
-            ?? $context->env->get('OTEL_EXPORTER_OTLP_PROTOCOL')
-            ?? 'http/protobuf';
 
         $specificEndpoint = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT');
         $endpoint = $specificEndpoint
@@ -67,7 +65,16 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
         }
 
         // As the exporter does it: the signal's own endpoint is complete, the generic one gets the path of the signal.
-        $probeUrl = $specificEndpoint ?? rtrim($endpoint, '/').'/v1/traces';
+        $probeUrl = $specificEndpoint ?? rtrim(substr($endpoint, 0, strcspn($endpoint, '?#')), '/').'/v1/traces';
+        try {
+            $headers = $this->configuredHeaders($context);
+        } catch (\InvalidArgumentException) {
+            return CheckResult::error(
+                $this->name(),
+                'Invalid OTLP trace headers. The probe was skipped.',
+                'Check OTEL_EXPORTER_OTLP_TRACES_HEADERS or OTEL_EXPORTER_OTLP_HEADERS for comma-separated name=value pairs.',
+            );
+        }
 
         $client = $this->httpClient ?? HttpClient::create([
             'timeout' => $context->networkTimeoutSeconds,
@@ -79,7 +86,7 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
             // An export without spans: valid, stored by nobody, and answered as a real one would be.
             $isJson = 'http/json' === $protocol;
             $response = $client->request('POST', $probeUrl, [
-                'headers' => ['Content-Type' => $isJson ? 'application/json' : 'application/x-protobuf'] + $this->configuredHeaders($context),
+                'headers' => ['Content-Type' => $isJson ? 'application/json' : 'application/x-protobuf'] + $headers,
                 'body' => $isJson ? '{"resourceSpans":[]}' : '',
                 'timeout' => $context->networkTimeoutSeconds,
                 'max_duration' => $context->networkTimeoutSeconds,
@@ -127,15 +134,10 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
     {
         $configured = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? $context->env->get('OTEL_EXPORTER_OTLP_HEADERS') ?? '';
 
-        $headers = [];
-        foreach (explode(',', $configured) as $pair) {
-            [$name, $value] = explode('=', $pair, 2) + [1 => ''];
-            if ('' !== trim($name)) {
-                $headers[trim($name)] = rawurldecode(trim($value));
-            }
-        }
+        /** @var array<string, string> $headers */
+        $headers = MapParser::parse($configured);
 
-        return $headers;
+        return array_map(rawurldecode(...), $headers);
     }
 
     private function probeTcp(string $endpoint, float $timeoutSeconds): CheckResult

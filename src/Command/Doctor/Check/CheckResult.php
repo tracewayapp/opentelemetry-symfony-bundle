@@ -10,6 +10,7 @@ use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 final class CheckResult
 {
     public readonly string $message;
+    public readonly ?string $remediation;
 
     /** @var array<string, scalar|array<int|string, scalar|null>|null> */
     public readonly array $details;
@@ -21,12 +22,18 @@ final class CheckResult
         public readonly string $name,
         public readonly Status $status,
         string $message,
-        public readonly ?string $remediation = null,
+        ?string $remediation = null,
         array $details = [],
     ) {
         // Endpoints may hold credentials, and reports get pasted into tickets and CI logs.
         $this->message = UrlSanitizer::sanitizeText($message);
-        $this->details = array_map(static fn (mixed $value): mixed => \is_string($value) ? UrlSanitizer::sanitizeText($value) : $value, $details);
+        $this->remediation = null === $remediation ? null : UrlSanitizer::sanitizeText($remediation);
+        array_walk_recursive($details, static function (mixed &$value): void {
+            if (\is_string($value)) {
+                $value = UrlSanitizer::sanitizeText($value);
+            }
+        });
+        $this->details = $details;
     }
 
     /**

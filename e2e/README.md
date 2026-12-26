@@ -129,6 +129,19 @@ checks responses, trace parentage, diagnostic isolation, redaction, span
 limits and the health counter. It reports latency percentiles and sampled
 PHP memory per worker, then removes the containers and temporary output.
 
+By default each request opens a new connection. For a longer run, let each
+client reuse its connection. This reduces pressure on local TCP ports.
+
+```console
+$ KEEP_ALIVE=1 PROTOCOL=http/json REQUESTS=10000 bash e2e/worker/run.sh
+$ KEEP_ALIVE=1 PROTOCOL=http/protobuf REQUESTS=10000 bash e2e/worker/run.sh
+```
+
+Compare live PHP memory after garbage collection at the midpoint and
+near the end. Each response reports the previous request's measurement,
+so the last sample covers the penultimate request. Peak allocated memory
+is measured separately during response handling.
+
 For a separate measurement of SDK conversion and serialization, run the
 exporter benchmark with its in-memory transport.
 

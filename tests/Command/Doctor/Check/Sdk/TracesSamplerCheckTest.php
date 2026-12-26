@@ -11,6 +11,17 @@ use Traceway\OpenTelemetryBundle\Tests\Command\Doctor\Support\CheckTestHelper;
 
 final class TracesSamplerCheckTest extends TestCase
 {
+    public function testRatioSamplerValidatesTheArgumentAndAcceptsMixedCase(): void
+    {
+        foreach (['none', '1.5', '-0.1', '1e999', '0', '1', '0.02'] as $arg) {
+            $result = (new TracesSamplerCheck())->run(CheckTestHelper::context([
+                'OTEL_TRACES_SAMPLER' => 'ParentBased_TraceIdRatio',
+                'OTEL_TRACES_SAMPLER_ARG' => $arg,
+            ]));
+            self::assertSame(\in_array($arg, ['0', '1', '0.02'], true) ? Status::Ok : Status::Error, $result->status);
+        }
+    }
+
     public function testOkWhenUnset(): void
     {
         $result = (new TracesSamplerCheck())->run(CheckTestHelper::context([]));

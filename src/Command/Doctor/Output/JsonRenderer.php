@@ -39,6 +39,10 @@ final class JsonRenderer implements RendererInterface
             'checks' => $checks,
         ];
 
-        $output->writeln((string) json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES));
+        // The console formatter would interpret literal tags in service names and diagnostics.
+        $output->writeln(
+            json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR),
+            OutputInterface::OUTPUT_RAW,
+        );
     }
 }

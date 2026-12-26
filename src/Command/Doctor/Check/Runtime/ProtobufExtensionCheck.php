@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Runtime;
 
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class ProtobufExtensionCheck implements CheckInterface
+final class ProtobufExtensionCheck implements SdkEnvironmentCheckInterface
 {
     public function name(): string
     {
@@ -28,9 +28,7 @@ final class ProtobufExtensionCheck implements CheckInterface
 
     public function run(CheckContext $context): CheckResult
     {
-        $protocol = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL')
-            ?? $context->env->get('OTEL_EXPORTER_OTLP_PROTOCOL')
-            ?? 'http/protobuf';
+        $protocol = $context->traceProtocol() ?? 'http/protobuf';
 
         if (\extension_loaded('protobuf')) {
             return CheckResult::ok(

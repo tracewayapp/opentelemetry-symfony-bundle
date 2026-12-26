@@ -85,14 +85,18 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
 
     public function onCommand(ConsoleCommandEvent $event): void
     {
-        if (!$this->isEnabled()) {
-            return;
-        }
-
         $command = $event->getCommand();
         $commandName = $this->resolveCommandName($command);
 
-        if ($this->isExcluded($commandName)) {
+        // A self-export could contact the collector in offline mode or append a span to the JSON report.
+        if ('traceway:doctor' === $commandName) {
+            $input = $event->getInput();
+            if ($input->hasParameterOption('--skip-network') || 'json' === $input->getParameterOption('--format')) {
+                return;
+            }
+        }
+
+        if ($this->isExcluded($commandName) || !$this->isEnabled()) {
             return;
         }
 

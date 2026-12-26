@@ -6,16 +6,27 @@ import json
 import os
 from pathlib import Path
 from statistics import quantiles
+from threading import local
 from time import monotonic, sleep
 
 PORT = int(os.getenv("WORKER_PORT", "28470"))
 TOKEN = os.environ["TRACEWAY_TEST_TOKEN"]
 COUNT = int(os.getenv("REQUESTS", "1000"))
 OUTPUT = Path(os.environ["WORKER_OUTPUT"]) / "telemetry.jsonl"
+KEEP_ALIVE = os.getenv("KEEP_ALIVE") == "1"
+client = local()
+connections = []
 
 
 def fetch(i):
-    connection = HTTPConnection("127.0.0.1", PORT, timeout=10)
+    reuse = KEEP_ALIVE and i <= COUNT
+    if reuse and hasattr(client, "connection"):
+        connection = client.connection
+    else:
+        connection = HTTPConnection("127.0.0.1", PORT, timeout=10)
+        if reuse:
+            client.connection = connection
+            connections.append(connection)
     headers = {"traceparent": f"00-{i:032x}-1234567890abcdef-01"}
     if i <= 2:
         headers["X-Traceway-Diagnostics"] = TOKEN if i == 1 else "unauthorized"
@@ -31,9 +42,11 @@ def fetch(i):
         if expected == 200:
             assert content == (b"x" if path == "/stream" else str(i).encode()), i
         return (response.headers["X-Test-Worker"], int(response.headers["X-Test-Number"]),
-                int(response.headers["X-Test-Heap"]), (monotonic() - start) * 1000)
+                int(response.headers["X-Test-Heap"]), (monotonic() - start) * 1000,
+                int(response.headers["X-Test-Previous-Live"]))
     finally:
-        connection.close()
+        if not reuse:
+            connection.close()
 
 
 for attempt in range(45):
@@ -46,27 +59,34 @@ else:
     raise RuntimeError("Worker did not become ready")
 
 workers = defaultdict(list)
-with ThreadPoolExecutor(max_workers=6) as clients:
-    results = list(clients.map(fetch, range(1, COUNT + 1)))
-for worker, number, heap, elapsed in results:
-    workers[worker].append((number, heap))
+try:
+    with ThreadPoolExecutor(max_workers=6) as clients:
+        results = list(clients.map(fetch, range(1, COUNT + 1)))
+finally:
+    for connection in connections:
+        connection.close()
+for worker, number, heap, elapsed, previous_live in results:
+    workers[worker].append((number, heap, previous_live))
 assert len(workers) == 2, "Unexpected worker restart or missing worker"
 for samples in workers.values():
     samples.sort()
     assert len(samples) >= 10
+    assert all(b[0] == a[0] + 1 for a, b in zip(samples, samples[1:])), "Missing worker response"
     assert samples[-1][1] <= samples[len(samples) // 2][1] + 8 * 1024**2, "Heap growth"
+    print("Live PHP bytes after GC at midpoint and penultimate request:",
+          samples[len(samples) // 2][2], samples[-1][2])
 times = quantiles([r[3] for r in results[50:]], n=100)
 print(f"{COUNT} responses, p50 {times[49]:.2f} ms, p95 {times[94]:.2f} ms, p99 {times[98]:.2f} ms")
-print("Requests and peak allocated bytes per worker", [(len(v), max(h for _, h in v)) for v in workers.values()])
+print("Requests and peak allocated bytes per worker", [(len(v), max(h for _, h, _ in v)) for v in workers.values()])
 assert times[94] < 1000, "Worker p95 exceeded the one-second CI guardrail"
 
 
-def inspect():
+def inspect(lines):
     roots = Counter()
     totals = Counter()
     detail = set()
     drops = False
-    for line in OUTPUT.read_text().splitlines():
+    for line in lines:
         for secret in [TOKEN, "private-value", "private-literal", "private-cache-key"]:
             assert secret not in line, "Private data found in export"
         data = json.loads(line)
@@ -107,7 +127,8 @@ for attempt in range(20):
     sleep(0.5)
     if OUTPUT.exists():
         try:
-            roots, totals, detail, drops = inspect()
+            with OUTPUT.open() as stream:
+                roots, totals, detail, drops = inspect(stream)
         except json.JSONDecodeError:
             continue
         if len(roots) == COUNT and drops:

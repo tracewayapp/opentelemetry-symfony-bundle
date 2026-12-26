@@ -33,14 +33,7 @@ final class CheckRunner
         );
 
         $completed = [];
-        $knownNames = [];
-        foreach ($this->checks as $check) {
-            $knownNames[] = $check->name();
-
-            if ([] !== $only && !\in_array($check->name(), $only, true)) {
-                continue;
-            }
-
+        foreach ($this->selectChecks($only) as $check) {
             if ($skipNetwork && $check instanceof NetworkCheckInterface) {
                 $completed[] = new CompletedCheck(
                     $check->name(),
@@ -69,7 +62,7 @@ final class CheckRunner
                 $result = CheckResult::error(
                     $check->name(),
                     \sprintf('Check threw %s: %s', $e::class, $e->getMessage()),
-                    'This is likely a bug in the bundle. Please open an issue at https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues with the full output.',
+                    'Review the exception and remove sensitive data before sharing the report.',
                     [
                         'exception_class' => $e::class,
                         'exception_message' => $e->getMessage(),
@@ -80,12 +73,6 @@ final class CheckRunner
             $completed[] = new CompletedCheck($check->name(), $check->label(), $check->group(), $result);
         }
 
-        // A typoed --only must not produce an empty green report (exit 0 in CI would mean "checked").
-        $unknown = array_values(array_diff($only, $knownNames));
-        if ([] !== $unknown) {
-            throw new \InvalidArgumentException(\sprintf('Unknown check name(s) in --only: "%s". Available checks: %s.', implode('", "', $unknown), implode(', ', $knownNames)));
-        }
-
         $groupOrder = [];
         foreach (\Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup::cases() as $index => $group) {
             $groupOrder[$group->value] = $index;
@@ -93,5 +80,35 @@ final class CheckRunner
         usort($completed, static fn (CompletedCheck $a, CompletedCheck $b): int => $groupOrder[$a->group->value] <=> $groupOrder[$b->group->value]);
 
         return new RunReport($completed);
+    }
+
+    /**
+     * Validate the entire selection before any check can contact a receiver.
+     *
+     * @param list<string> $only
+     *
+     * @return iterable<CheckInterface>
+     */
+    private function selectChecks(array $only): iterable
+    {
+        if ([] === $only) {
+            return $this->checks;
+        }
+
+        $knownNames = $selected = [];
+        foreach ($this->checks as $check) {
+            $name = $check->name();
+            $knownNames[] = $name;
+            if (\in_array($name, $only, true)) {
+                $selected[] = $check;
+            }
+        }
+
+        $unknown = array_diff($only, $knownNames);
+        if ([] !== $unknown) {
+            throw new \InvalidArgumentException(\sprintf('Unknown check name(s) in --only: "%s". Available checks: %s.', implode('", "', $unknown), implode(', ', $knownNames)));
+        }
+
+        return $selected;
     }
 }

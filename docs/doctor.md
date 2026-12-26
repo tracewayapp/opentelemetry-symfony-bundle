@@ -10,10 +10,11 @@ $ php bin/console traceway:doctor
 You can also run `php bin/console debug:traceway`. Both names invoke the
 same command.
 
-The connectivity check runs when you use the OTLP trace exporter and have
-`symfony/http-client` installed. For OTLP over HTTP it sends an empty trace
-export with the configured headers. For gRPC it checks the TCP connection.
-Use `--skip-network` to skip network checks.
+The connectivity check runs when you use the OTLP trace exporter. For
+OTLP over HTTP it uses `symfony/http-client` to send an empty trace export
+with the configured headers. Without that package, it skips the HTTP probe.
+For gRPC it opens a TCP connection. That confirms the port is reachable,
+but leaves TLS, authentication and gRPC delivery untested.
 
 Once the probe succeeds, send a request to an instrumented route and look
 for the resulting trace in your backend.
@@ -43,15 +44,20 @@ For HTTP 401 or 403, verify the configured credentials. For 404, check the
 [base URL and signal-specific paths][env]. If the request times out,
 confirm the receiver is reachable from the PHP process.
 
+If the service name is missing, check `OTEL_SERVICE_NAME` first. It takes
+precedence over `service.name` in `OTEL_RESOURCE_ATTRIBUTES`. A malformed
+entry can cause the SDK to ignore the whole attribute list. For ratio
+samplers, set `OTEL_TRACES_SAMPLER_ARG` to a number between 0 and 1.
+
 ## Flags
 
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `--format` | `text` | Select `text` or `json`. |
 | `--skip-network` | Off | Skip checks that perform network I/O. |
-| `--only` | All checks | Supply comma-separated check names. An unknown name is an error. |
+| `--only` | All checks | Supply comma-separated check names. The command rejects an empty list or an unknown name before running checks. |
 | `--fail-on` | `error` | Set the failure threshold. Use `warning` to flag warnings in CI. |
-| `--timeout` | `1.0` | Set the network probe timeout in seconds. |
+| `--timeout` | `1.0` | Set a positive, finite probe timeout in seconds. |
 
 To isolate service naming and endpoint configuration, run these checks.
 
@@ -68,11 +74,21 @@ and use the command's exit status directly.
 $ php bin/console traceway:doctor --skip-network --fail-on=warning --format=json
 ```
 
-A completed report returns `1` if a result meets the failure threshold and
-`0` otherwise. The default threshold fails on errors. The command also
-accepts `info`. In this version that threshold can fail even on `ok`
-results because they share the lowest severity. Informational and skipped
-results are excluded from the failure calculation.
+The command returns `0` on success, `1` when a finding meets the threshold
+and `2` for an invalid option value. Successful and skipped checks never
+fail a report.
+
+| Threshold | Findings that return `1` |
+| --- | --- |
+| `error` (default) | Errors |
+| `warning` | Warnings and errors |
+| `info` | Informational findings, warnings and errors |
+
+In 4.3, `--skip-network` and `--format=json` both suppress the command's
+own console span. This prevents an extra export from contacting the
+receiver or appending a span to your JSON. Use `--skip-network` to suppress
+the connectivity probe itself. Other application listeners and exporters
+can still run.
 
 The JSON document has three top-level fields.
 

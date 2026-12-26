@@ -179,6 +179,32 @@ final class DoctorCommandTest extends TestCase
         self::assertStringContainsString('Unknown --format', $tester->getDisplay());
     }
 
+    public function testInfoThresholdOnlyFailsOnFindingsAndJsonPreservesLiteralMarkup(): void
+    {
+        $_SERVER['OTEL_SERVICE_NAME'] = '<info>bookshop</info>';
+        $_SERVER['OTEL_TRACES_EXPORTER'] = 'none';
+        $tester = new CommandTester($this->command());
+        $options = ['--format' => 'json', '--skip-network' => true, '--fail-on' => 'info'];
+
+        foreach (['service_name' => 0, 'otlp_endpoint_reachable' => 0, 'traces_exporter' => 1] as $name => $expected) {
+            $code = $tester->execute($options + ['--only' => $name], ['decorated' => true]);
+            $report = json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR);
+            self::assertSame($expected, $code);
+            self::assertSame($code, $report['summary']['exit_code']);
+            if ('service_name' === $name) {
+                self::assertSame('<info>bookshop</info>', $report['checks'][0]['details']['value']);
+            }
+        }
+    }
+
+    public function testEmptySelectionAndInfiniteTimeoutAreInvalid(): void
+    {
+        $tester = new CommandTester($this->command());
+        foreach ([['--only' => ''], ['--only' => ' , '], ['--timeout' => '1e999']] as $options) {
+            self::assertSame(2, $tester->execute($options + ['--skip-network' => true]));
+        }
+    }
+
     public function testNonNumericTimeoutIsRejected(): void
     {
         $tester = new CommandTester($this->command());

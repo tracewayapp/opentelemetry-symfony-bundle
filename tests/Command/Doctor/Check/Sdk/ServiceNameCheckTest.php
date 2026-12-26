@@ -11,6 +11,17 @@ use Traceway\OpenTelemetryBundle\Tests\Command\Doctor\Support\CheckTestHelper;
 
 final class ServiceNameCheckTest extends TestCase
 {
+    public function testResourceNameMustBeAnExactNonemptyKeyInAValidMap(): void
+    {
+        foreach (['other.service.name=shop', 'service.name=   ', 'service.name=shop,broken', 'service.name=%20'] as $value) {
+            $result = (new ServiceNameCheck())->run(CheckTestHelper::context(['OTEL_RESOURCE_ATTRIBUTES' => $value]));
+            self::assertSame(Status::Error, $result->status, $value);
+        }
+
+        $result = (new ServiceNameCheck())->run(CheckTestHelper::context(['OTEL_RESOURCE_ATTRIBUTES' => 'service.name = shop']));
+        self::assertSame(Status::Ok, $result->status);
+    }
+
     public function testErrorWhenUnset(): void
     {
         $result = (new ServiceNameCheck())->run(CheckTestHelper::context([]));

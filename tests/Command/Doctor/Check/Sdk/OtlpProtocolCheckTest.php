@@ -21,7 +21,7 @@ final class OtlpProtocolCheckTest extends TestCase
 
     public function testOkForKnownProtocols(): void
     {
-        foreach (['http/json', 'http/protobuf', 'grpc'] as $protocol) {
+        foreach (['http/json', 'http/protobuf', 'grpc', 'HTTP/JSON', 'GRPC'] as $protocol) {
             $result = (new OtlpProtocolCheck())->run(CheckTestHelper::context([
                 'OTEL_EXPORTER_OTLP_PROTOCOL' => $protocol,
             ]));

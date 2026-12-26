@@ -29,7 +29,7 @@ final class RunReport
     public function hasFailureAtOrAbove(Severity $threshold): bool
     {
         foreach ($this->checks as $check) {
-            if (Status::Skipped === $check->result->status || Status::Info === $check->result->status) {
+            if (Status::Skipped === $check->result->status || Status::Ok === $check->result->status) {
                 continue;
             }
             if ($check->result->status->severity()->isAtLeast($threshold)) {

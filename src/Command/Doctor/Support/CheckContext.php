@@ -25,4 +25,12 @@ final class CheckContext
 
         return $this->params->get($key);
     }
+
+    public function traceProtocol(): ?string
+    {
+        $value = $this->env->get('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL')
+            ?? $this->env->get('OTEL_EXPORTER_OTLP_PROTOCOL');
+
+        return null === $value ? null : strtolower($value);
+    }
 }

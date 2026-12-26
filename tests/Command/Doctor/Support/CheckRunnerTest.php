@@ -18,6 +18,8 @@ use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Runtime\GrpcTransportCheck;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Runtime\ProtobufExtensionCheck;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk\TracesSamplerCheck;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Severity;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\Status;
@@ -57,12 +59,27 @@ final class CheckRunnerTest extends TestCase
         self::assertSame(['alpha', 'gamma'], $names);
     }
 
+    public function testInvalidSelectionDoesNotRunTheNetworkProbe(): void
+    {
+        $probe = $this->createMock(NetworkCheckInterface::class);
+        $probe->method('name')->willReturn('reachability');
+        $probe->expects(self::never())->method('run');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->makeRunner([$probe])->run(false, ['reachability', 'typo']);
+    }
+
     public function testEnvironmentChecksAreSkippedWithAConfigurationFile(): void
     {
-        $check = new TracesSamplerCheck();
-        $runner = new CheckRunner([$check], CheckTestHelper::globalsStub(), CheckTestHelper::envStub(['OTEL_CONFIG_FILE' => 'otel.yaml', 'OTEL_TRACES_SAMPLER' => 'nonsense']), new ParameterBag());
+        $checks = [new TracesSamplerCheck(), new GrpcTransportCheck(), new ProtobufExtensionCheck()];
+        $env = CheckTestHelper::envStub([
+            'OTEL_CONFIG_FILE' => 'otel.yaml',
+            'OTEL_TRACES_SAMPLER' => 'nonsense',
+            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'grpc',
+        ]);
+        $runner = new CheckRunner($checks, CheckTestHelper::globalsStub(), $env, new ParameterBag());
 
-        self::assertSame(Status::Skipped, $runner->run(skipNetwork: false)->checks[0]->result->status);
+        self::assertSame(3, $runner->run(skipNetwork: false)->counts()['skipped']);
     }
 
     public function testNetworkChecksAreSkippedWhenSkipNetworkIsTrue(): void

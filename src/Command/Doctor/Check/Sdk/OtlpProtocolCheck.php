@@ -38,8 +38,7 @@ final class OtlpProtocolCheck implements SdkEnvironmentCheckInterface
             );
         }
 
-        $protocol = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL')
-            ?? $context->env->get('OTEL_EXPORTER_OTLP_PROTOCOL');
+        $protocol = $context->traceProtocol();
 
         if (null === $protocol) {
             return CheckResult::ok(

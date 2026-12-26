@@ -143,6 +143,11 @@ Review your dashboards, alerts and data retention policies before deploying.
   to check connectivity. It recognizes SDK defaults, missing exporters,
   unsupported samplers, placeholder service names, invalid paths and
   refused credentials. It recommends `ext-protobuf` for both HTTP formats.
+- The doctor command validates check names before contacting the receiver.
+  It rejects invalid sampling ratios, malformed OTLP headers and nonfinite
+  timeouts. Its JSON output preserves literal console tags. The command
+  skips its own span in JSON and offline modes. With `--fail-on=info`,
+  informational findings now fail the report and successful checks pass.
 
 ### Tests and CI
 
@@ -150,6 +155,8 @@ Review your dashboards, alerts and data retention policies before deploying.
   controller spans, collector failures, invalid configuration, persistent
   FrankenPHP workers and kernel rebuilds. It includes exporter benchmarks
   and a local Grafana demo.
+- Worker tests can reuse HTTP connections with `KEEP_ALIVE=1` and report
+  live PHP memory after garbage collection alongside allocator usage.
 - The Weaver checks include scheduled tasks. End-to-end and conformance
   jobs also run with `ext-protobuf`. Release archives omit `e2e/`.
 

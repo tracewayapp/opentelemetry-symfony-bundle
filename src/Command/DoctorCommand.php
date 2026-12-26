@@ -45,7 +45,9 @@ Examples:
   <comment>%command.full_name% --skip-network --fail-on=warning</comment>
   <comment>%command.full_name% --only=service_name,otlp_endpoint_configured</comment>
 
-JSON output is stable (envelope: {version, summary, checks}) and safe for CI consumption.
+The JSON report contains version, summary and checks.
+Exit codes are 0 for success, 1 for a finding at the chosen threshold
+and 2 for invalid options. Successful and skipped checks never fail the command.
 HELP);
     }
 
@@ -70,6 +72,12 @@ HELP);
 
         $onlyRaw = $input->getOption('only');
         $only = $this->parseOnlyOption(\is_string($onlyRaw) ? $onlyRaw : '');
+        if (null !== $onlyRaw && [] === $only) {
+            $output->writeln('<error>--only requires at least one check name.</error>');
+
+            return Command::INVALID;
+        }
+
         $skipNetwork = (bool) $input->getOption('skip-network');
         $timeoutRaw = $input->getOption('timeout');
         if (!is_numeric($timeoutRaw)) {
@@ -78,7 +86,7 @@ HELP);
             return Command::INVALID;
         }
         $timeout = (float) $timeoutRaw;
-        if ($timeout <= 0.0) {
+        if (!is_finite($timeout) || $timeout <= 0.0) {
             $output->writeln('<error>--timeout must be a positive number of seconds.</error>');
 
             return Command::INVALID;

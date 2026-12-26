@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Sdk;
 
+use OpenTelemetry\SDK\Common\Configuration\Parser\MapParser;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
@@ -38,7 +39,7 @@ final class ServiceNameCheck implements SdkEnvironmentCheckInterface
             );
         }
 
-        if (null !== $serviceName) {
+        if (null !== $serviceName && '' !== trim($serviceName)) {
             return CheckResult::ok(
                 $this->name(),
                 \sprintf('OTEL_SERVICE_NAME = "%s"', $serviceName),
@@ -46,8 +47,18 @@ final class ServiceNameCheck implements SdkEnvironmentCheckInterface
             );
         }
 
-        $resourceAttrs = $context->env->get('OTEL_RESOURCE_ATTRIBUTES') ?? '';
-        if (str_contains($resourceAttrs, 'service.name=')) {
+        try {
+            $attributes = MapParser::parse($context->env->get('OTEL_RESOURCE_ATTRIBUTES') ?? '');
+        } catch (\InvalidArgumentException) {
+            // The parser's exception can contain the raw environment value.
+            return CheckResult::error(
+                $this->name(),
+                'The SDK cannot parse OTEL_RESOURCE_ATTRIBUTES.',
+                'Use comma-separated key=value pairs and set OTEL_SERVICE_NAME.',
+            );
+        }
+        $name = $attributes['service.name'] ?? null;
+        if (null === $serviceName && \is_string($name) && '' !== trim(urldecode($name))) {
             return CheckResult::ok(
                 $this->name(),
                 'service.name set via OTEL_RESOURCE_ATTRIBUTES',

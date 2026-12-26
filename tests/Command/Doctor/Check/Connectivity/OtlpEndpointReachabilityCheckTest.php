@@ -61,6 +61,39 @@ final class OtlpEndpointReachabilityCheckTest extends TestCase
         self::assertSame('http://localhost:4318/v1/traces', $result->details['probe_url']);
     }
 
+    public function testProbeUsesTheSdkPathAndSignalSpecificProtocolAndHeaders(): void
+    {
+        $http = new MockHttpClient(static function (string $method, string $url, array $options): MockResponse {
+            self::assertSame('https://collector.example.org/otel/v1/traces', $url);
+            self::assertSame('{"resourceSpans":[]}', $options['body']);
+            self::assertContains('Authorization: Bearer shop', $options['headers']);
+            self::assertNotContains('X-Generic: ignored', $options['headers']);
+
+            return new MockResponse('{}');
+        });
+        $result = (new OtlpEndpointReachabilityCheck($http))->run(CheckTestHelper::context([
+            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://collector.example.org/otel/?token=private',
+            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'grpc',
+            'OTEL_EXPORTER_OTLP_TRACES_PROTOCOL' => 'HTTP/JSON',
+            'OTEL_EXPORTER_OTLP_HEADERS' => 'X-Generic=ignored',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS' => 'Authorization=Bearer%20shop',
+        ]));
+
+        self::assertSame(Status::Ok, $result->status);
+        self::assertStringNotContainsString('private', json_encode($result, \JSON_THROW_ON_ERROR));
+    }
+
+    public function testMalformedHeadersStopTheProbeWithoutRevealingCredentials(): void
+    {
+        $http = new MockHttpClient();
+        $result = (new OtlpEndpointReachabilityCheck($http))->run(CheckTestHelper::context([
+            'OTEL_EXPORTER_OTLP_HEADERS' => 'Authorization=Bearer%20shop,private',
+        ]));
+        self::assertSame(0, $http->getRequestsCount());
+        self::assertSame(Status::Error, $result->status);
+        self::assertStringNotContainsString('private', json_encode($result, \JSON_THROW_ON_ERROR));
+    }
+
     #[DataProvider('refusals')]
     public function testAnAnswerThatFailsRealExportsIsNotOk(int $statusCode, Status $expected, string $hint): void
     {

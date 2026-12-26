@@ -5,6 +5,12 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
+### 5.0 development branch
+
+Symfony now rejects all 25 flat configuration keys deprecated in 2.0.
+Use the [migration guide](UPGRADE-5.0.md) to update them on 4.x before
+deploying 5.0. PHP and Symfony minimum versions remain unchanged.
+
 ### 4.4 development branch
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.

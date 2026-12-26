@@ -12,7 +12,6 @@ use OpenTelemetry\SDK\Logs\LoggerProvider;
 use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -575,33 +574,20 @@ final class BundleBootTest extends TestCase
         self::assertInstanceOf(XRayBootstrapper::class, $container->get(XRayBootstrapper::class));
     }
 
-    /**
-     * BC coverage for the load() path: legacy flat `traces_enabled` should
-     * still disable the subscriber via the deprecation migration layer.
-     * Remove in v3.0 alongside the BC layer in Configuration::migrateLegacyKeys().
-     *
-     * #[Group('legacy')] + SYMFONY_DEPRECATIONS_HELPER=max[self]=0 in phpunit.dist.xml
-     * lets the bridge tolerate the self-deprecation without per-test assertions.
-     */
-    #[Group('legacy')]
-    public function testLegacyTracesDisabledRemovesSubscriber(): void
+    public function testLegacyTraceOptionFailsDuringContainerCompilation(): void
     {
-        $container = $this->boot(['traces_enabled' => false]);
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('"traces_enabled"');
 
-        self::assertFalse($container->has(OpenTelemetrySubscriber::class));
+        $this->boot(['traces_enabled' => false]);
     }
 
-    /**
-     * BC coverage for the prepend() path: legacy flat `messenger_enabled`
-     * should still skip the framework.messenger middleware injection.
-     * Remove in v3.0 alongside the BC layer.
-     */
-    #[Group('legacy')]
-    public function testLegacyMessengerDisabledRemovesMiddleware(): void
+    public function testLegacyOptionIsRejectedEvenWhenTheReplacementIsPresent(): void
     {
-        $container = $this->boot(['messenger_enabled' => false]);
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('"messenger_enabled"');
 
-        self::assertFalse($container->has(OpenTelemetryMiddleware::class));
+        $this->boot(['messenger_enabled' => false, 'traces' => ['messenger' => false]]);
     }
 
     /**

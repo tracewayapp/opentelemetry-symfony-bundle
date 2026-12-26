@@ -30,6 +30,9 @@ Review the output for sensitive values before sharing it. Use literal values
 for switches that determine which services Symfony registers. You can use
 `%env(...)%` for runtime values such as exporter credentials.
 
+Starting with 5.0, Symfony rejects the flat options deprecated in 2.0.
+See the [migration guide](../UPGRADE-5.0.md) for the nested replacements.
+
 ## Disabling Automatic Instrumentation
 
 In 4.4, use a literal `false` to remove the automatic subscribers, client
@@ -665,7 +668,7 @@ host exclusions under `metrics` if you want to suppress both signals.
 
 ## Complete Defaults
 
-These are the defaults for the 4.4 development branch. Use the smaller examples above
+These are the defaults for the 5.0 development branch. Use the smaller examples above
 to override individual settings. In particular, a copied `enabled: false`
 keeps an optional section disabled even when you add other options.
 

@@ -110,8 +110,8 @@ $ php bin/console debug:config open_telemetry
 Send a request, run a console command and dispatch a message. Confirm the
 new names and check the corresponding dashboards over the deployment window.
 
-The [flat keys deprecated in 2.0][old] remain accepted through 4.x. Their
-removal is scheduled for 5.0.
+Versions 3.x and 4.x accept the [flat keys deprecated in 2.0][old].
+[Version 5.0 removes them](UPGRADE-5.0.md).
 
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
 [next]: UPGRADE-4.0.md

@@ -122,9 +122,9 @@ your dashboard queries.
 
 ## Timeline
 
-Flat keys are deprecated since 2.0. Versions 3.x and 4.x still accept them.
-Removal is scheduled for 5.0. Continue with the [3.0 upgrade guide][next]
-when you're ready to update the telemetry names.
+Versions 2.x through 4.x accept flat keys with a deprecation notice.
+[Version 5.0 removes them](UPGRADE-5.0.md). Continue with the
+[3.0 upgrade guide][next] when you're ready to update the telemetry names.
 
 [logs]: #log-attributes
 [next]: UPGRADE-3.0.md

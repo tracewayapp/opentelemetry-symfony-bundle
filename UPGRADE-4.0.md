@@ -41,7 +41,7 @@ Open a trace for a request that queries the database. Check the value of
 `db.system.name` and confirm your saved queries return the new spans.
 
 Version 4.x still accepts the [legacy flat configuration keys][keys] with a
-deprecation notice. Removal is scheduled for 5.0.
+deprecation notice. [Version 5.0 removes them](UPGRADE-5.0.md).
 
 ## Optional Volume Controls
 

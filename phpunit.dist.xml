@@ -7,15 +7,7 @@
          failOnWarning="true"
 >
     <php>
-        <!--
-            Bridge-controlled deprecation tracking.
-
-            max[self]=0  → unlimited self-deprecations are allowed only inside
-                           tests marked #[Group('legacy')]; any other test
-                           triggering a self-deprecation fails the suite.
-            ignoreFile=  → no allowlist file; rely on @group legacy + explicit
-                           expectUserDeprecationMessage() calls.
-        -->
+        <!-- Fail on deprecations triggered by the bundle itself. -->
         <env name="SYMFONY_DEPRECATIONS_HELPER" value="max[self]=0"/>
         <!-- Unset so the SDK's ComposerHandler guard doesn't no-op _autoload.php under `composer test`. -->
         <env name="COMPOSER_DEV_MODE" value="" force="true"/>

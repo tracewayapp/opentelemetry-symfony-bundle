@@ -138,6 +138,7 @@ before recording additional data.
 | Protect credentials, SQL and AI content | [Privacy controls](docs/privacy.md) |
 | Check a deployment or send a test span | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
+| Migrate a 4.x installation to 5.0 | [Configuration migration](UPGRADE-5.0.md) |
 | Evaluate the 4.4 development branch | [What's new and verification results](docs/4.4.md) |
 
 The documentation on this branch includes unreleased changes. If you use a

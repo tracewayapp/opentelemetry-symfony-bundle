@@ -7,56 +7,14 @@ namespace Traceway\OpenTelemetryBundle\DependencyInjection;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
-use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 
 final class Configuration implements ConfigurationInterface
 {
-    /**
-     * Map of legacy v1.x flat keys to their v2.0 nested location.
-     * Tuple: [signal-group, subsystem-or-null, leaf-key].
-     *
-     * @var array<string, array{string, string|null, string}>
-     */
-    private const LEGACY_MAP = [
-        'traces_enabled' => ['traces', null,          'enabled'],
-        'tracer_name' => ['traces', null,          'tracer_name'],
-        'excluded_paths' => ['traces', null,          'excluded_paths'],
-        'record_client_ip' => ['traces', null,          'record_client_ip'],
-        'error_status_threshold' => ['traces', null,          'error_status_threshold'],
-        'console_enabled' => ['traces', 'console',     'enabled'],
-        'console_excluded_commands' => ['traces', 'console',     'excluded_commands'],
-        'http_client_enabled' => ['traces', 'http_client', 'enabled'],
-        'http_client_excluded_hosts' => ['traces', 'http_client', 'excluded_hosts'],
-        'messenger_enabled' => ['traces', 'messenger',   'enabled'],
-        'messenger_root_spans' => ['traces', 'messenger',   'root_spans'],
-        'doctrine_enabled' => ['traces', 'doctrine',    'enabled'],
-        'doctrine_record_statements' => ['traces', 'doctrine',    'record_statements'],
-        'cache_enabled' => ['traces', 'cache',       'enabled'],
-        'cache_excluded_pools' => ['traces', 'cache',       'excluded_pools'],
-        'twig_enabled' => ['traces', 'twig',        'enabled'],
-        'twig_excluded_templates' => ['traces', 'twig',        'excluded_templates'],
-        'scheduler_enabled' => ['traces', 'scheduler',   'enabled'],
-        'mailer_enabled' => ['traces', 'mailer',      'enabled'],
-        'mailer_record_subject' => ['traces', 'mailer',      'record_subject'],
-        'monolog_enabled' => ['logs',   'correlation', 'enabled'],
-        'log_export_enabled' => ['logs',   'export',      'enabled'],
-        'log_export_level' => ['logs',   'export',      'level'],
-        'log_export_capture_code_attributes' => ['logs',   'export',      'capture_code_attributes'],
-        'log_export_unprefixed_attributes' => ['logs',   'export',      'unprefixed_attributes'],
-    ];
-
     public function getConfigTreeBuilder(): TreeBuilder
     {
         $treeBuilder = new TreeBuilder('open_telemetry');
 
         $treeBuilder->getRootNode()
-            ->beforeNormalization()
-                ->ifArray()
-                ->then(static function (array $config): array {
-                    /** @var array<array-key, mixed> $config */
-                    return self::migrateLegacyKeys($config);
-                })
-            ->end()
             ->children()
                 ->booleanNode('enabled')
                     ->info('Register automatic instrumentation and configure the SDK. Set a literal value before compiling the container.')
@@ -109,63 +67,6 @@ final class Configuration implements ConfigurationInterface
         ;
 
         return $treeBuilder;
-    }
-
-    /**
-     * @param array<array-key, mixed> $config
-     *
-     * @return array<array-key, mixed>
-     */
-    private static function migrateLegacyKeys(array $config): array
-    {
-        foreach (self::LEGACY_MAP as $oldKey => [$group, $subsystem, $newKey]) {
-            if (!\array_key_exists($oldKey, $config)) {
-                continue;
-            }
-
-            $newPath = null === $subsystem
-                ? \sprintf('%s.%s', $group, $newKey)
-                : \sprintf('%s.%s.%s', $group, $subsystem, $newKey);
-
-            $nested = $config[$group] ?? null;
-            $hasNested = false;
-            if (\is_array($nested)) {
-                if (null === $subsystem) {
-                    $hasNested = \array_key_exists($newKey, $nested);
-                } else {
-                    $sub = $nested[$subsystem] ?? null;
-                    $hasNested = \is_array($sub) && \array_key_exists($newKey, $sub);
-                }
-            }
-
-            if ($hasNested) {
-                throw new InvalidConfigurationException(\sprintf('Cannot set both legacy "open_telemetry.%s" and nested "open_telemetry.%s" in the same configuration block. Use the nested form only.', $oldKey, $newPath));
-            }
-
-            trigger_deprecation(
-                'traceway/opentelemetry-symfony',
-                '2.0',
-                'Configuring "open_telemetry.%s" is deprecated, use "open_telemetry.%s" instead. The legacy key will be removed in v5.0.',
-                $oldKey,
-                $newPath,
-            );
-
-            $value = $config[$oldKey];
-            if (!isset($config[$group]) || !\is_array($config[$group])) {
-                $config[$group] = [];
-            }
-            if (null === $subsystem) {
-                $config[$group][$newKey] = $value;
-            } else {
-                if (!isset($config[$group][$subsystem]) || !\is_array($config[$group][$subsystem])) {
-                    $config[$group][$subsystem] = [];
-                }
-                $config[$group][$subsystem][$newKey] = $value;
-            }
-            unset($config[$oldKey]);
-        }
-
-        return $config;
     }
 
     private function buildTracesNode(): ArrayNodeDefinition

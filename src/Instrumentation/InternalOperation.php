@@ -8,6 +8,7 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
 
 /**
@@ -82,6 +83,10 @@ final class InternalOperation
      */
     private function start(string $name, array $attributes): ?OpenSpan
     {
+        if (FiberContext::isUnbound()) {
+            return null;
+        }
+
         try {
             $context = Context::getCurrent();
             $parent = Span::fromContext($context);

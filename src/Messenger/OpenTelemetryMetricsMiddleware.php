@@ -16,6 +16,7 @@ use Symfony\Component\Messenger\Stamp\NoAutoAckStamp;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Messenger\Stamp\SentStamp;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\MeterAwareTrait;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -40,7 +41,7 @@ use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
  * Attributes:
  *   - messaging.system.name            (required) -> broker or "symfony_messenger"
  *   - messaging.operation.name          (required) -> "process" | "send"
- *   - messaging.operation.type          (trace-correlation) -> "process" | "send"
+ *   - messaging.operation.type          (client operation duration) -> "send"
  *   - messaging.destination.name        (conditional)
  *       consume: ReceivedStamp::getTransportName()
  *       dispatch: SentStamp::getSenderAlias() ?? SentStamp::getSenderClass()
@@ -78,6 +79,9 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
 
     public function handle(Envelope $envelope, StackInterface $stack): Envelope
     {
+        if (FiberContext::isUnbound()) {
+            return $stack->next()->handle($envelope, $stack);
+        }
         if ($this->isConsuming($envelope)) {
             return $this->handleConsume($envelope, $stack);
         }
@@ -204,7 +208,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         // sent.messages; failures still record duration so errors stay observable.
         if ([] === $sentStamps) {
             if (null !== $exception && !$exception instanceof HandlerFailedException) { // that one is no failed send
-                $this->getDispatchDurationHistogram()->record($durationSeconds, $base);
+                $this->getDispatchDurationHistogram()->record($durationSeconds, $base + ['messaging.operation.type' => 'send']);
             }
 
             return;
@@ -222,7 +226,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
             $attributes['messaging.destination.name'] = $destination;
 
             $this->getDispatchSentCounter()->add(1, $attributes);
-            $this->getDispatchDurationHistogram()->record($durationSeconds, $attributes);
+            $this->getDispatchDurationHistogram()->record($durationSeconds, $attributes + ['messaging.operation.type' => 'send']);
         }
     }
 
@@ -233,10 +237,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
      */
     private function baseAttributes(string $operation, string $system = 'symfony_messenger'): array
     {
-        return $this->messaging->system($system) + [
-            'messaging.operation.name' => $operation,
-            'messaging.operation.type' => $operation,
-        ];
+        return $this->messaging->system($system) + $this->messaging->metricOperation($operation);
     }
 
     private function isConsuming(Envelope $envelope): bool

@@ -15,6 +15,14 @@ $ composer install --no-dev --optimize-autoloader
 $ composer check-platform-reqs --no-dev
 ```
 
+See the [receiver and Kubernetes examples](docs/deployment-examples.md)
+for service-specific settings and secret injection. Set `OTEL_SERVICE_NAME`
+explicitly in each deployment. If an older Flex recipe put the literal
+`%project_name%` in Dotenv, the bundle gives a configured `service.name`
+priority and otherwise uses the named Composer root package when available.
+An existing process variable or a provider initialized before Symfony boots
+takes precedence.
+
 Set the following values in your deployment environment. This example uses
 a Collector on the same host as PHP. In a container, use the Collector's
 network address.
@@ -129,35 +137,31 @@ $ APP_ENV=prod php bin/console messenger:stop-workers
 
 ## Code That Runs in Fibers
 
-OpenTelemetry keeps one active context per [Fiber][fibers]. When traced
-code such as a query runs in a Fiber that has no context yet, the SDK
-raises a PHP warning. Symfony's debug mode turns that warning into an
-exception, so the request fails in development and succeeds in production.
-
-On a non-threaded PHP build with the FFI extension, let the SDK follow
-Fibers by setting `OTEL_PHP_FIBERS_ENABLED=true`. Other SAPIs than the CLI
-also need `vendor/autoload.php` preloaded when `ffi.enable` is `preload`.
-
-Threaded builds such as FrankenPHP can't use that option. Activate the
-surrounding context at the start of the Fiber instead.
+When you create a [Fiber][fibers], decide which trace should own its work.
+Wrap the callable while the parent span is active.
 
 ```php
-use OpenTelemetry\Context\Context;
+use Traceway\OpenTelemetryBundle\FiberContext;
 
-$context = Context::getCurrent();
-$fiber = new \Fiber(static function () use ($context, $work): mixed {
-    $scope = $context->activate();
-
-    try {
-        return $work();
-    } finally {
-        $scope->detach();
-    }
-});
+$fiber = new \Fiber(FiberContext::wrap($work));
+$fiber->start();
 ```
 
-Spans started inside `$work` then become children of the span that was
-active when you created the Fiber.
+The wrapper activates the captured context when work starts and detaches it
+when work returns or throws. The caller can suspend and resume the Fiber.
+Avoid storing the wrapped callable in a long-lived service because it holds
+the captured context.
+
+Without a context, the PHP SDK can warn or fall back to the main thread.
+Symfony debug mode can turn that warning into an exception. The bundle
+skips instrumentation such as Doctrine queries and manual spans in an
+unbound Fiber. Wrap the callable to keep the trace connected, including
+when other libraries read the SDK context.
+
+On a non-threaded PHP build with FFI, the SDK can also follow Fibers with
+`OTEL_PHP_FIBERS_ENABLED=true`. If `ffi.enable` is `preload`, preload
+`vendor/autoload.php` outside the CLI. On threaded builds such as
+FrankenPHP, use the wrapper.
 
 ## Verify the Deployment
 

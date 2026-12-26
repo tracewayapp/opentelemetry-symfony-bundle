@@ -6,16 +6,17 @@ namespace Traceway\OpenTelemetryBundle\Command\Doctor\Support;
 
 use OpenTelemetry\SDK\Common\Configuration\Defaults;
 use OpenTelemetry\SDK\Common\Configuration\Parser\MapParser;
+use Traceway\OpenTelemetryBundle\Command\Support\ExportSignal;
 
 /** @internal Shared by the empty doctor probe and the explicit synthetic export. */
 final class TraceHttpProbe
 {
-    public static function endpoint(EnvReaderInterface $env): string
+    public static function endpoint(EnvReaderInterface $env, ExportSignal $signal = ExportSignal::Traces): string
     {
-        $specific = $env->get('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT');
+        $specific = $env->get($signal->option('ENDPOINT'));
         $endpoint = $env->get('OTEL_EXPORTER_OTLP_ENDPOINT') ?? Defaults::OTEL_EXPORTER_OTLP_ENDPOINT;
 
-        return $specific ?? rtrim(substr($endpoint, 0, strcspn($endpoint, '?#')), '/').'/v1/traces';
+        return $specific ?? rtrim(substr($endpoint, 0, strcspn($endpoint, '?#')), '/').'/v1/'.$signal->value;
     }
 
     /** Keep the destination useful for diagnostics without showing credentials or custom paths. */
@@ -37,17 +38,17 @@ final class TraceHttpProbe
     }
 
     /** @return array<string, mixed> */
-    public static function options(EnvReaderInterface $env, string $body, string $contentType, float $timeout): array
+    public static function options(EnvReaderInterface $env, string $body, string $contentType, float $timeout, ExportSignal $signal = ExportSignal::Traces): array
     {
         $headers = ['Content-Type' => $contentType];
-        $configured = $env->get('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? $env->get('OTEL_EXPORTER_OTLP_HEADERS') ?? '';
+        $configured = $env->get($signal->option('HEADERS')) ?? $env->get('OTEL_EXPORTER_OTLP_HEADERS') ?? '';
         foreach (MapParser::parse($configured) as $key => $value) {
             if (!\is_string($value) || !\is_string($key) || preg_match('/[\x00-\x20\x7F:]/', $key)) {
-                throw new \InvalidArgumentException('Invalid OTLP trace headers.');
+                throw new \InvalidArgumentException('Invalid OTLP headers.');
             }
             $value = rawurldecode($value);
             if (preg_match('/[\r\n\x00]/', $value)) {
-                throw new \InvalidArgumentException('Invalid OTLP trace headers.');
+                throw new \InvalidArgumentException('Invalid OTLP headers.');
             }
             if (!\in_array(strtolower($key), ['host', 'content-type', 'content-length', 'transfer-encoding'], true)) {
                 $headers[$key] = $value;
@@ -62,7 +63,7 @@ final class TraceHttpProbe
             'max_redirects' => 0,
         ];
         foreach (['CERTIFICATE' => 'cafile', 'CLIENT_CERTIFICATE' => 'local_cert', 'CLIENT_KEY' => 'local_pk'] as $key => $option) {
-            $path = $env->get('OTEL_EXPORTER_OTLP_TRACES_'.$key) ?? $env->get('OTEL_EXPORTER_OTLP_'.$key);
+            $path = $env->get($signal->option($key)) ?? $env->get('OTEL_EXPORTER_OTLP_'.$key);
             if (null !== $path) {
                 $options[$option] = $path;
             }

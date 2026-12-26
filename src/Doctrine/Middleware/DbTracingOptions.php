@@ -16,6 +16,7 @@ final class DbTracingOptions
         public readonly int $minDurationMs = 0,
         public readonly bool $propagateContext = false,
         public readonly int $maxStatementLength = 0,
+        public readonly ?QueryDiagnostics $diagnostics = null,
     ) {
     }
 }

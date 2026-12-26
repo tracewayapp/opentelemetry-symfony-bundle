@@ -1,0 +1,5 @@
+**
+!composer.json
+!src/**
+!config/**
+!e2e/comparison/*.php

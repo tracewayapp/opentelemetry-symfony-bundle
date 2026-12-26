@@ -32,13 +32,35 @@ $kernel = new E2EKernel(getenv('E2E_KERNEL_ENV') ?: 'prod', false);
 if ('--probe' === ($argv[1] ?? null)) {
     $app = new Application($kernel);
     $app->setAutoExit(false);
-    $output = new BufferedOutput();
-    $exit = $app->run(new ArrayInput(['command' => 'traceway:test-export', '--format' => 'json']), $output);
-    $report = json_decode($output->fetch(), true, 16, \JSON_THROW_ON_ERROR);
-    if (0 !== $exit || $report['details']['protocol'] !== $argv[2] || empty($report['details']['trace_id'])) {
-        throw new RuntimeException('The CLI export probe failed for '.$argv[2]);
+    $run = static function (string $command, array $options = []) use ($app): array {
+        $input = new ArrayInput(['command' => $command, '--format' => 'json'] + $options);
+        $input->setInteractive(false);
+        $output = new BufferedOutput();
+        $exit = $app->run($input, $output);
+        $report = json_decode($output->fetch(), true, 32, \JSON_THROW_ON_ERROR);
+        if (0 !== $exit || 0 !== ($report['exit_code'] ?? $report['summary']['exit_code'] ?? null)) {
+            throw new RuntimeException('CLI command failed: '.$command);
+        }
+
+        return $report['details'] ?? [];
+    };
+    $run('traceway:setup', ['--signals' => 'all']);
+    $run('traceway:doctor', ['--skip-network' => true, '--only' => 'service_name,otlp_endpoint_reachable']);
+    $run('traceway:debug:config');
+    $run('traceway:debug:instrumentation');
+    $run('traceway:benchmark', ['--iterations' => '25']);
+    $local = $run('traceway:debug:trace', ['--error' => true]);
+    if (empty($local['root.span_id']) || $local['root.span_id'] !== $local['child.parent_span_id']) {
+        throw new RuntimeException('The local sample lost its parent span.');
     }
-    echo $report['details']['trace_id'];
+    $dry = $run('traceway:test-export', ['--signal' => 'all', '--skip-network' => true]);
+    $sent = $run('traceway:test-export', ['--signal' => 'all']);
+    foreach (['traces', 'metrics', 'logs'] as $signal) {
+        if ('skipped' !== $dry[$signal.'.status'] || 'accepted' !== $sent[$signal.'.status'] || $argv[2] !== $sent[$signal.'.protocol']) {
+            throw new RuntimeException("Unexpected $signal probe result for ".$argv[2]);
+        }
+    }
+    echo $sent['traces.trace_id'];
 
     exit(0);
 }

@@ -8,7 +8,8 @@ except Symfony AI and answers 40 fault-injection requests. The same
 application without the bundle served as the control. The bundle changed
 no response and memory stayed flat in every long run. The run found two
 defects. Both are fixed and have regression tests. Traced code inside a
-PHP Fiber remains an open limitation.
+PHP Fiber required extra configuration in this run. See the
+[4.4.0 follow-up](4.4.md) for later fixes and their verification.
 
 The repository changed while the tests ran. `8ad39ee` was later replaced by
 `993e7bd`, which differs in runtime code only in the configuration class.
@@ -31,9 +32,9 @@ Attribute keys and string values from both entry points are now scrubbed.
 Empty keys are skipped because OpenTelemetry forbids them. A key set
 directly through the OpenTelemetry API still reaches the exporter unchanged.
 
-## Open Limitation: Fibers
+## Fiber Behavior in the Original Run
 
-A query or `trace()` call inside a Fiber raises a warning from the
+A query or `trace()` call inside a Fiber raised a warning from the
 OpenTelemetry context library. In Symfony's debug mode the request then
 returned HTTP 500. With debugging off it returned 200 and logged the
 warning. The control returned 200 in both modes.
@@ -41,8 +42,8 @@ warning. The control returned 200 in both modes.
 Enabling `OTEL_PHP_FIBERS_ENABLED` with the FFI extension removed the
 failure on the non-threaded build. Activating the parent context inside
 the Fiber removed it everywhere and kept the spans under the controller.
-The [deployment guide][fibers] now describes both options. The bundle
-doesn't attach a context on its own.
+The [deployment guide][fibers] now describes both options. For applications using 4.4.0, `FiberContext::wrap()` activates the captured
+parent and detaches it when the callable finishes.
 
 ## Setup
 
@@ -171,19 +172,17 @@ A sampling profile of the same build, with every option enabled and no
 exporter, attributed 11.7% of the request time to bundle code and 31.6%
 to the SDK. No function of the bundle exceeded 1%.
 
-## Smaller Observations
+## Follow-up in 4.4.0
 
-- The recipe writes `OTEL_SERVICE_NAME=%project_name%` literally. The
-  doctor reports the placeholder.
-- With an unreachable Collector the doctor reports the failure and the SDK
-  then prints a stack trace for the doctor's own span.
-- A stream that fails before its first flush reaches the client as HTTP 500
-  while the span keeps 200. After `exit()` the span has no status code.
-- The [conformance checker][checker] doesn't allow `messenger.retry_count`
-  or the bundle's own metrics. Its scenario emits neither today.
-- The sent and consumed message counters carry `messaging.operation.type`,
-  which the conventions list only for the duration histograms.
-- Release archives include `.php-cs-fixer.dist.php` and `codecov.yml`.
+- The bundle recognizes the older Flex recipe's literal `%project_name%`
+  in Dotenv. Set the deployment service name explicitly.
+- Diagnostic commands no longer start a console span of their own.
+- A stream failure before headers are committed now updates the HTTP
+  status on the span and duration metric. A direct `exit()` can still
+  leave the status unknown when Symfony never produces a response.
+- The [conformance checker][checker] exercises retries and the bundle's
+  own metrics. Messaging counters use `messaging.operation.name`.
+- Release archives omit the coding standards and Codecov configuration.
 
 ## Limits of This Run
 

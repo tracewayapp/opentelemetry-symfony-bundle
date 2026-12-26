@@ -23,11 +23,14 @@ use Symfony\Component\RateLimiter\Storage\StorageInterface as RateLimiterStorage
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Traceway\OpenTelemetryBundle\Ai\ContentMiddleware;
 use Traceway\OpenTelemetryBundle\Ai\ContentPolicy;
+use Traceway\OpenTelemetryBundle\Baggage;
+use Traceway\OpenTelemetryBundle\BaggageInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\DataCollector\TraceDataCollector;
 use Traceway\OpenTelemetryBundle\Diagnostics\DiagnosticsSubscriber;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBudget;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\MeteredMiddleware as DoctrineMeteredMiddleware;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\QueryDiagnostics;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableMiddleware as DoctrineTraceableMiddleware;
 use Traceway\OpenTelemetryBundle\EventDispatcher\TraceableEventDispatcher;
 use Traceway\OpenTelemetryBundle\EventSubscriber\ConsoleSubscriber;
@@ -114,7 +117,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
     public function load(array $configs, ContainerBuilder $container): void
     {
         $configuration = new Configuration();
-        /** @var array{enabled: bool, privacy: array{redacted_fields: list<string>}, diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, lock: array{enabled: bool}, rate_limiter: array{enabled: bool}, notifier: array{enabled: bool}, doctrine: array{connections: list<string>, enabled: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int}, cache: array{enabled: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int, excluded_routes: list<string>, excluded_commands: list<string>, excluded_messages: list<string>, excluded_content: list<string>}, kernel: array{enabled: bool}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>, worker: bool}, doctrine: array{connections: list<string>, enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
+        /** @var array{enabled: bool, privacy: array{redacted_fields: list<string>}, diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, baggage: array{enabled: bool, allowed_keys: list<string>, max_entries: int, max_value_bytes: int, max_bytes: int}, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, lock: array{enabled: bool}, api_platform: array{enabled: bool}, workflow: array{enabled: bool}, security: array{enabled: bool}, redis: array{enabled: bool, clients: list<string>}, rate_limiter: array{enabled: bool}, notifier: array{enabled: bool}, doctrine: array{connections: list<string>, enabled: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int, diagnostics: array{enabled: bool, repeat_threshold: int, slow_query_ms: int, max_patterns: int, max_events: int}}, cache: array{enabled: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int, included_routes: list<string>, included_commands: list<string>, included_messages: list<string>, excluded_routes: list<string>, excluded_commands: list<string>, excluded_messages: list<string>, excluded_content: list<string>}, kernel: array{enabled: bool}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>, worker: bool}, doctrine: array{connections: list<string>, enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
         $config = $this->processConfiguration($configuration, $configs);
 
         $container->setParameter('open_telemetry.enabled', $config['enabled']);
@@ -157,6 +160,13 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         $traces = $config['traces'];
         $tracingEnabled = $traces['enabled'];
         $tracerName = $traces['tracer_name'];
+        $baggage = $traces['baggage'];
+        $container->setParameter('open_telemetry.baggage.enabled', $tracingEnabled && $baggage['enabled']);
+        self::register($container, 'open_telemetry.baggage', new Definition(Baggage::class, [
+            $manualTracing && $baggage['enabled'] ? array_values(array_unique($baggage['allowed_keys'])) : [],
+            $baggage['max_entries'], $baggage['max_value_bytes'], $baggage['max_bytes'],
+        ]));
+        $container->setAlias(BaggageInterface::class, 'open_telemetry.baggage');
 
         $container->getDefinition('open_telemetry.tracing')
             ->setArgument('$tracerName', $tracerName);
@@ -196,6 +206,9 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
                 ->setArgument('$recordExceptionMinStatus', $traces['record_exception_min_status'])
                 ->setArgument('$capturedRequestHeaders', $traces['captured_request_headers'])
                 ->setArgument('$capturedResponseHeaders', $traces['captured_response_headers']);
+            if ($baggage['enabled']) {
+                $container->getDefinition('open_telemetry.http_server.subscriber')->setArgument('$baggage', new Reference('open_telemetry.baggage'));
+            }
         } else {
             self::remove($container, 'open_telemetry.http_server.subscriber', OpenTelemetrySubscriber::class);
         }
@@ -244,6 +257,9 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
                 ->setArgument('$rootSpans', $traces['messenger']['root_spans'])
                 ->setArgument('$excludeScheduledMessages', $schedulerEnabled)
                 ->setArgument('$excludedMessages', array_values(array_unique($traces['messenger']['excluded_messages'])));
+            if ($baggage['enabled']) {
+                $container->getDefinition('open_telemetry.messenger.middleware')->setArgument('$baggage', new Reference('open_telemetry.baggage'));
+            }
             self::register($container, 'open_telemetry.messenger.dispatch_context_middleware', new Definition(DispatchContextMiddleware::class));
 
             self::register($container, 'open_telemetry.messenger.failed_message_context', (new Definition(FailedMessageContext::class))->addTag('kernel.event_subscriber'));
@@ -261,6 +277,21 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             $schedulerDef->addTag('kernel.event_subscriber');
             $schedulerDef->addTag('kernel.reset', ['method' => 'reset']);
             self::register($container, 'open_telemetry.scheduler.subscriber', $schedulerDef);
+        }
+
+        $container->setParameter('open_telemetry.traces.redis.enabled', $tracingEnabled && $traces['redis']['enabled']);
+        $container->setParameter('open_telemetry.traces.redis.clients', $traces['redis']['clients']);
+        if ($tracingEnabled && $traces['api_platform']['enabled'] && class_exists(\ApiPlatform\Metadata\Operation::class)) {
+            $container->register('open_telemetry.api_platform.subscriber', \Traceway\OpenTelemetryBundle\EventSubscriber\ApiPlatformSubscriber::class)
+                ->addTag('kernel.event_subscriber');
+        }
+        if ($tracingEnabled && $traces['workflow']['enabled'] && class_exists(\Symfony\Component\Workflow\Event\CompletedEvent::class)) {
+            $container->register('open_telemetry.workflow.subscriber', \Traceway\OpenTelemetryBundle\EventSubscriber\WorkflowSubscriber::class)
+                ->addTag('kernel.event_subscriber');
+        }
+        if ($tracingEnabled && $traces['security']['enabled'] && class_exists(\Symfony\Component\Security\Http\Event\LoginSuccessEvent::class)) {
+            $container->register('open_telemetry.security.subscriber', \Traceway\OpenTelemetryBundle\EventSubscriber\SecuritySubscriber::class)
+                ->addTag('kernel.event_subscriber');
         }
 
         $rateLimiter = $tracingEnabled && $traces['rate_limiter']['enabled'] && interface_exists(RateLimiterStorageInterface::class);
@@ -291,6 +322,13 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             $definition->setArgument('$minDurationMs', $traces['doctrine']['min_duration_ms']);
             $definition->setArgument('$propagateContext', $traces['doctrine']['propagate_context']);
             $definition->setArgument('$maxStatementLength', $traces['doctrine']['max_statement_length']);
+            $queries = $traces['doctrine']['diagnostics'];
+            if ($queries['enabled']) {
+                self::register($container, 'open_telemetry.doctrine.query_diagnostics', new Definition(QueryDiagnostics::class, [
+                    $queries['repeat_threshold'], $queries['slow_query_ms'], $queries['max_patterns'], $queries['max_events'],
+                ]));
+                $definition->setArgument('$diagnostics', new Reference('open_telemetry.doctrine.query_diagnostics'));
+            }
             if ($traces['doctrine']['max_spans_per_trace'] > 0) {
                 // DoctrineBundle makes one copy of the middleware per connection; the cap is per trace.
                 self::register($container, 'open_telemetry.doctrine.span_budget', new Definition(DbSpanBudget::class, [$traces['doctrine']['max_spans_per_trace']]));
@@ -333,19 +371,21 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 
         $diagnostics = $config['diagnostics'];
         $ai = $traces['ai'];
+        $selective = [] !== $ai['included_routes'] || [] !== $ai['included_commands'] || [] !== $ai['included_messages'];
         if ($tracingEnabled && $ai['enabled']
             && ($ai['record_content'] || ($diagnostics['enabled'] && $diagnostics['capture_ai_content']))
-            && ([] !== $ai['excluded_routes'] || [] !== $ai['excluded_commands'] || [] !== $ai['excluded_messages'])) {
+            && ($selective || [] !== $ai['excluded_routes'] || [] !== $ai['excluded_commands'] || [] !== $ai['excluded_messages'])) {
             $policy = new Definition(ContentPolicy::class, [
                 new Reference('request_stack', ContainerInterface::NULL_ON_INVALID_REFERENCE),
                 $ai['excluded_routes'], $ai['excluded_commands'],
+                $ai['included_routes'], $ai['included_commands'], [] !== $ai['included_messages'],
             ]);
-            if ([] !== $ai['excluded_commands']) {
+            if ([] !== $ai['excluded_commands'] || [] !== $ai['included_commands']) {
                 $policy->addTag('kernel.event_subscriber');
             }
             self::register($container, 'open_telemetry.ai.content_policy', $policy);
-            if ([] !== $ai['excluded_messages'] && $this->isMessengerAvailable()) {
-                self::register($container, 'open_telemetry.ai.content_middleware', new Definition(ContentMiddleware::class, [$ai['excluded_messages']]));
+            if (($selective || [] !== $ai['excluded_messages']) && $this->isMessengerAvailable()) {
+                self::register($container, 'open_telemetry.ai.content_middleware', new Definition(ContentMiddleware::class, [$ai['excluded_messages'], $ai['included_messages'], $selective]));
                 $container->setParameter('open_telemetry.ai.all_buses', true);
             }
         }
@@ -415,7 +455,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 
         if ($config['enabled'] && ('w3c' !== $propagator || 'default' !== $idGenerator)) {
             if (!$this->isXRayAvailable()) {
-                throw new \LogicException('X-Ray support requires "open-telemetry/contrib-aws". Run: composer require open-telemetry/contrib-aws');
+                throw new \LogicException('X-Ray support requires "open-telemetry/contrib-aws". Run "composer require open-telemetry/contrib-aws".');
             }
             $xrayDef = new Definition(XRayBootstrapper::class);
             $xrayDef->setArgument('$propagator', $propagator);

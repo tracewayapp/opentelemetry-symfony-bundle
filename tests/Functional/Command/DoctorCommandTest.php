@@ -6,9 +6,12 @@ namespace Traceway\OpenTelemetryBundle\Tests\Functional\Command;
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Yaml\Yaml;
 use Traceway\OpenTelemetryBundle\Command\DoctorCommand;
+use Traceway\OpenTelemetryBundle\Command\SetupCommand;
 use Traceway\OpenTelemetryBundle\Tests\Functional\OpenTelemetryTestKernel;
 
 final class DoctorCommandTest extends TestCase
@@ -114,6 +117,20 @@ final class DoctorCommandTest extends TestCase
         self::assertSame(1, $tester->execute(['--only' => 'exporter_timeout']));
     }
 
+    public function testAllSignalsSetupProducesCompilableBundleConfiguration(): void
+    {
+        $tester = new CommandTester(new SetupCommand());
+        self::assertSame(0, $tester->execute(['--format' => 'json', '--signals' => 'all']));
+        $settings = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR)['details'];
+        $config = Yaml::parse($settings['configuration'])['open_telemetry'];
+        $this->kernel = new OpenTelemetryTestKernel($config, [new MonologBundle()]);
+        $this->kernel->boot();
+        $container = $this->kernel->getContainer();
+        foreach (['traces.enabled', 'metrics.enabled', 'logs.export.enabled'] as $key) {
+            self::assertTrue($container->getParameter('open_telemetry.'.$key));
+        }
+    }
+
     public function testDiagnosticCommandsAreAvailableThroughSymfonyWithoutDisclosingConfiguration(): void
     {
         $_SERVER['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'] = 'https://user:private@receiver.test/v1/traces?token=private';
@@ -124,10 +141,10 @@ final class DoctorCommandTest extends TestCase
         $this->kernel = new OpenTelemetryTestKernel();
         $app = new Application($this->kernel);
         $reports = [];
-        foreach (['traceway:debug:config', 'traceway:debug:instrumentation', 'traceway:test-export'] as $name) {
+        foreach (['traceway:debug:config', 'traceway:debug:instrumentation', 'traceway:test-export', 'traceway:setup', 'traceway:debug:trace', 'traceway:benchmark'] as $name) {
             $tester = new CommandTester($app->find($name));
             $options = 'traceway:test-export' === $name ? ['--skip-network' => true] : [];
-            self::assertSame(0, $tester->execute($options));
+            self::assertSame(0, $tester->execute($options, ['interactive' => false]));
             self::assertStringNotContainsString('private', $tester->getDisplay());
             self::assertSame(0, $tester->execute(['--format' => 'json'] + $options, ['decorated' => true]));
             self::assertStringNotContainsString('private', $tester->getDisplay());
@@ -139,6 +156,9 @@ final class DoctorCommandTest extends TestCase
         }
 
         self::assertTrue($reports['traceway:test-export']['skipped']);
+        self::assertSame('traces', $reports['traceway:setup']['signals']);
+        self::assertSame(1000, $reports['traceway:benchmark']['iterations']);
+        self::assertSame($reports['traceway:debug:trace']['root.span_id'], $reports['traceway:debug:trace']['child.parent_span_id']);
         self::assertTrue($reports['traceway:debug:config']['enabled']);
         self::assertTrue($reports['traceway:debug:config']['sdk.service_name_set']);
         self::assertSame('http/json', $reports['traceway:debug:config']['traces.otlp.protocol']);

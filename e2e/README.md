@@ -16,6 +16,7 @@ Use a Git checkout because release archives exclude `e2e/`.
 | [Exercise failure handling][failures] | `bash e2e/failures.sh` | Local PHP with loopback access |
 | [Check semantic conventions][weaver] | `bash e2e/conformance/run.sh` | Docker, cURL and access to the registry |
 | [Exercise persistent workers][workers] | `bash e2e/worker/run.sh` | Docker Compose v2 and Python 3 |
+| [Compare request tracing in isolated Symfony projects](comparison/README.md) | `bash e2e/comparison/run.sh` | Docker |
 | [Measure exporter overhead][workers] | `php e2e/worker/benchmark.php` | Dependencies in `e2e/vendor/` |
 
 Use PHP 8.5 with Composer and PDO SQLite for the full set of examples.
@@ -70,8 +71,8 @@ $ bash e2e/run.sh
 ```
 
 The test uses port 4318 and replaces `e2e/output/traces.jsonl`. It boots
-Symfony, sends an OTLP/HTTP JSON export to a Collector and reads the
-resulting spans. Look for `E2E PASSED.` at the end.
+Symfony, sends all three signals to a local Collector and reads the
+exported records. Look for `E2E PASSED.` at the end.
 
 The assertions cover the following behavior.
 
@@ -82,8 +83,11 @@ The assertions cover the following behavior.
 - Five of 22 database operations produce spans. The controller span reports
   `traceway.db.spans_dropped=17`. No span uses `db.statement`.
 - All spans for the HTTP request belong to the same trace.
-- Two calls to `traceway:test-export` send one span each, over JSON and
-  Protobuf. The received trace IDs match the CLI output.
+- The CLI runs the setup preview, offline doctor, debug and benchmark
+  commands and an export dry run without emitting telemetry.
+- Two calls to `traceway:test-export --signal=all` send one span, gauge
+  and log each, over JSON and Protobuf. The trace IDs match the CLI
+  output. Each log and gauge exemplar links to the corresponding span.
 
 ## Failures
 
@@ -192,7 +196,10 @@ The comparison uses the same dependencies for both versions. It serializes
 a Messenger envelope with the older code and checks its parent and trace
 IDs with the current code. It then compares five rounds of DBAL, Cache
 and Twig operations with a 25% median regression limit. The workload
-requires SQLite. Keep other benchmarks off the same host during the run.
+requires SQLite. Pull requests also compare against the base commit with
+`--max-regression 15`. A separate process checks that 255 distinct queries
+of about 8 KiB each grow the SQL summary cache by less than 512 KiB.
+Keep other benchmarks off the same host during the run.
 
 The long worker test checks live PHP memory after garbage collection. Each
 worker's median over the last 500 requests must stay within 1 MiB of the
@@ -201,6 +208,22 @@ allows 32 MiB of growth between the midpoint and final windows. GitHub
 Actions runs this check weekly and on manual E2E runs, followed by 30,000
 requests at 150 requests per second with 10% sampling and automatic garbage
 collection. Pull requests use the shorter worker test with both wire formats.
+
+The worker sends an allowed baggage value on alternate requests and a
+second key that the application must reject. It checks the value against
+the request ID and verifies that each sampled item request sees one
+repeated query pattern with exactly two executions.
+
+For a longer run, select `million_requests` when starting the E2E workflow
+manually, or run the following command locally.
+
+```console
+$ REQUESTS=1000000 SAMPLED_PERCENT=1 GC_EVERY=0 KEEP_ALIVE=1 PROTOCOL=http/protobuf bash e2e/worker/run.sh
+```
+
+To test for a full day on a dedicated host, set `REQUESTS=1036800` and
+`TARGET_RPS=12` with the other options unchanged. Allow additional time
+for startup, export verification and teardown.
 
 ## Extending the Tests
 

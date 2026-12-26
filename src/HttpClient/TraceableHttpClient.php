@@ -15,6 +15,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Contracts\HttpClient\ResponseStreamInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestTracer;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
@@ -56,6 +58,7 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
         private readonly array $capturedRequestHeaders = [],
         private readonly array $capturedResponseHeaders = [],
         private readonly array $propagateTo = [],
+        private readonly ?Baggage $baggage = null,
     ) {
         $this->excludedHosts = array_map('strtolower', array_values($excludedHosts));
     }
@@ -65,7 +68,7 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
      */
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
-        if (!$this->isEnabled() || $this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestTracer::inFlightKey())) {
+        if (FiberContext::isUnbound() || !$this->isEnabled() || $this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestTracer::inFlightKey())) {
             return $this->client->request($method, $url, $options);
         }
 
@@ -121,9 +124,12 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
         $span = $spanBuilder->setParent($parent)->startSpan();
         $context = $span->storeInContext($parent);
 
+        if (null !== $this->baggage) {
+            self::removeBaggage($options);
+        }
         if (self::isPropagatedTo(\is_array($parsedUrl) ? $parsedUrl['host'] ?? '' : '', array_values($this->propagateTo))) {
             $options['headers'] ??= [];
-            Globals::propagator()->inject($options['headers'], HeadersPropagationSetter::instance(), $context);
+            Globals::propagator()->inject($options['headers'], HeadersPropagationSetter::instance(), $this->baggage?->filtered($context, [] !== $this->propagateTo) ?? $context);
         }
 
         $scope = $context->activate();
@@ -213,6 +219,9 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
      */
     public function withOptions(array $options): static
     {
+        if (null !== $this->baggage) {
+            self::removeBaggage($options);
+        }
         $clone = clone $this;
         $clone->client = $this->client->withOptions($options);
 
@@ -221,6 +230,20 @@ final class TraceableHttpClient implements HttpClientInterface, ResetInterface
         }
 
         return $clone;
+    }
+
+    /** @param array<string, mixed> $options */
+    private static function removeBaggage(array &$options): void
+    {
+        if (!\is_array($options['headers'] ?? null)) {
+            return;
+        }
+        foreach ($options['headers'] as $key => $value) {
+            if ((\is_string($key) && 0 === strcasecmp(trim($key), 'baggage'))
+                || (\is_int($key) && \is_string($value) && preg_match('/^\s*baggage\s*:/i', $value))) {
+                unset($options['headers'][$key]);
+            }
+        }
     }
 
     public function reset(): void

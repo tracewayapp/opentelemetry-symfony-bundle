@@ -15,6 +15,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Contracts\HttpClient\ResponseStreamInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestMeter;
 use Traceway\OpenTelemetryBundle\Instrumentation\MeterAwareTrait;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
@@ -75,7 +76,7 @@ final class MeteredHttpClient implements HttpClientInterface, ResetInterface
      */
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
-        if ($this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestMeter::inFlightKey())) {
+        if (FiberContext::isUnbound() || $this->inFlight || $this->isExcluded(UrlParts::absolute($url, $options['base_uri'] ?? $this->baseUri)) || true === Context::getCurrent()->get(RequestMeter::inFlightKey())) {
             return $this->client->request($method, $url, $options);
         }
 

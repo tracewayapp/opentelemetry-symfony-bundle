@@ -5,10 +5,19 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
-### Preparing for 4.4
+### Preparing for 4.4.0
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 
+- Close spans when a command is discarded, report failures before streamed
+  response headers are sent and [propagate Fiber context](DEPLOYMENT.md#code-that-runs-in-fibers).
+- Add [bounded baggage, AI inclusion filters and query diagnostics](docs/diagnostics.md).
+  Keep fixed-size fingerprints in the SQL summary cache.
+- Add opt-in [Redis, API Platform, Workflow and Security integrations](docs/integrations.md).
+- Preview receiver settings, inspect a sample trace, benchmark span overhead
+  and test all three OTLP/HTTP signals with the [CLI](docs/doctor.md).
+- Align messaging metric labels with the [semantic conventions](docs/metrics.md).
+  Use `messaging.operation.name` for dashboards that group operations.
 - Release a detached span's context immediately so PHP can reclaim it
   before the next cycle collection. Reduce allocations on cache reads
   and template renders. Rebuild the Twig cache to use the new visitor.

@@ -19,6 +19,7 @@ use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -308,6 +309,10 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     protected function isEnabled(): bool
     {
+        if (FiberContext::isUnbound()) {
+            return false;
+        }
+
         $context = Context::getCurrent();
         $parent = Span::fromContext($context);
 

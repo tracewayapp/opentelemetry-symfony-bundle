@@ -54,7 +54,8 @@ the SDK independently if you set `OTEL_PHP_AUTOLOAD_ENABLED=true`.
 | Decide which spans to keep | [Tracing][tracing], [sampling][sampling], [performance guide][performance] |
 | Inspect a request | [Request details][request], [kernel events][kernel], [trace links][links] |
 | Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache], [Lock](#symfony-lock) |
-| Trace notifications or rate limits | [Notifier and RateLimiter](integrations.md) |
+| Enable Redis, API Platform, Security, Workflow, RateLimiter or Notifier | [Optional integrations](integrations.md) |
+| Select baggage keys, AI calls or query diagnostics | [Propagation and diagnostics](diagnostics.md) |
 | Trace background work | [Console][console], [Messenger][messenger], [Scheduler and Mailer][scheduler] |
 | Trace templates or model calls | [Twig][twig], [Symfony AI][ai] |
 | Export other signals | [Logs][logs], [metrics][metrics] |
@@ -325,7 +326,9 @@ open_telemetry:
             captured_response_headers: ['X-Cache']
 ```
 
-An empty `propagate_to` list allows every host. A leading dot matches the
+An empty `propagate_to` list allows trace headers to every host. If you enable
+[managed baggage](diagnostics.md#share-a-value-with-a-downstream-service),
+only explicitly allowed hosts receive baggage. A leading dot matches the
 domain itself and its subdomains. Host exclusions match exact hostnames.
 The bundle skips URLs beginning with `OTEL_EXPORTER_OTLP_ENDPOINT` to avoid
 tracing its own exports. Header capture sees explicitly supplied headers.
@@ -463,7 +466,18 @@ A busy lock can return `false` without an error. An exception sets the
 error status and records its class. The span omits the resource name
 and exception message. Release and refresh calls produce no spans.
 
+## Redis, API Platform, Workflow and Security
+
+Set `traces.redis`, `traces.api_platform`, `traces.workflow` or
+`traces.security` to `true` to enable an integration. See [optional
+integrations](integrations.md) for dependencies, client selection
+and the data each one records.
+
 ## Doctrine DBAL
+
+Enable [query diagnostics](diagnostics.md#identify-repeated-and-slow-queries)
+to investigate repeated queries and slow statements without exporting SQL.
+The limits apply separately to each recorded unit of work.
 
 Start with the query count and total duration on the main span. If you need
 to see the slowest statements, set a duration threshold and limit the number
@@ -589,6 +603,8 @@ record unredacted prompts, answers, tool arguments and results. The default
 `max_content_length` is 4,096 bytes per text. Review the settings for
 [diagnostic capture][diagnostics] separately. You can collect
 [AI metrics][ai-metrics] without recording content.
+To restrict capture to particular routes, commands or message classes,
+configure [inclusion and exclusion lists](diagnostics.md#capture-ai-content-for-selected-operations).
 
 Use `excluded_routes`, `excluded_commands`, `excluded_messages` and
 `excluded_content` under `traces.ai` to limit which conversations and
@@ -719,6 +735,12 @@ open_telemetry:
         span_processors: []
         max_spans_per_trace: 0
         sampling_voters: []
+        baggage:
+            enabled: false
+            allowed_keys: []
+            max_entries: 16
+            max_value_bytes: 256
+            max_bytes: 2048
         sampler: null
         flush:
             enabled: true
@@ -745,6 +767,15 @@ open_telemetry:
             root_spans: false
             all_buses: false
             excluded_messages: []
+        api_platform:
+            enabled: false
+        workflow:
+            enabled: false
+        security:
+            enabled: false
+        redis:
+            enabled: false
+            clients: []
         notifier:
             enabled: false
         rate_limiter:
@@ -760,6 +791,12 @@ open_telemetry:
             propagate_context: false
             max_statement_length: 16384
             max_spans_per_trace: 0
+            diagnostics:
+                enabled: false
+                repeat_threshold: 5
+                slow_query_ms: 100
+                max_patterns: 64
+                max_events: 16
         cache:
             enabled: true
             psr6: false
@@ -776,6 +813,9 @@ open_telemetry:
         ai:
             enabled: true
             record_content: false
+            included_routes: []
+            included_commands: []
+            included_messages: []
             excluded_routes: []
             excluded_commands: []
             excluded_messages: []

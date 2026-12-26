@@ -133,13 +133,16 @@ before recording additional data.
 | Count events and measure latency | [Metrics][metrics] |
 | Set up Grafana and Prometheus alerts | [Monitoring guide](docs/monitoring.md) |
 | Send telemetry over native gRPC | [OTLP/gRPC setup and verification](docs/grpc.md) |
-| Trace notifications and rate limits | [Optional Symfony integrations](docs/integrations.md) |
+| Trace Redis, API Platform, Workflow, Security, RateLimiter or Notifier | [Optional Symfony integrations](docs/integrations.md) |
 | Send trace context to AWS services | [AWS X-Ray][xray] |
 | Deploy PHP-FPM or long-running workers | [Deployment][deploy] |
 | Reduce overhead or export volume | [Performance][performance] |
 | Check attribute names and coverage | [Semantic conventions][semconv] |
 | Protect credentials, SQL and AI content | [Privacy controls](docs/privacy.md) |
-| Check a deployment or send a test span | [CLI diagnostics](docs/doctor.md) |
+| Filter baggage and AI content or spot repeated queries | [Baggage and diagnostics](docs/diagnostics.md) |
+| Choose a receiver and deploy from CI | [Deployment examples](docs/deployment-examples.md) |
+| Move from Worldia | [Migration guide](docs/migrating-from-worldia.md) |
+| Check a deployment or send test traces, metrics and logs | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
 | Prepare for 4.4 | [What's new and verification results](docs/4.4.md) |
 

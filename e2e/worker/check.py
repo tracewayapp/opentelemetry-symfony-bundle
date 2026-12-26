@@ -1,5 +1,6 @@
 """Exercise two persistent PHP workers and verify the Collector's actual exports."""
-from collections import Counter, defaultdict, deque
+from array import array
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
@@ -37,6 +38,8 @@ def fetch(i):
             connections.append(connection)
     flag = "01" if i in sampled or i > COUNT else "00"
     headers = {"traceparent": f"00-{i:032x}-1234567890abcdef-{flag}"}
+    if i % 2:
+        headers["baggage"] = f"experiment=run-{i},other=private-baggage"
     if i <= 2:
         headers["X-Traceway-Diagnostics"] = TOKEN if i == 1 else "unauthorized"
     path, expected = {0: ("/fail", 500), 1: ("/missing", 404), 2: ("/stream", 200)}.get(
@@ -50,6 +53,8 @@ def fetch(i):
         assert response.status == expected, (i, response.status)
         if expected == 200:
             assert content == (b"x" if path == "/stream" else str(i).encode()), i
+            if path.startswith("/items/"):
+                assert response.headers["X-Test-Baggage"] == ("current" if i % 2 else "empty"), i
         return (response.headers["X-Test-Worker"], int(response.headers["X-Test-Number"]),
                 int(response.headers["X-Test-Heap"]), (monotonic() - start) * 1000,
                 int(response.headers["X-Test-Previous-Live"]), int(response.headers["X-Test-Rss-KiB"]))
@@ -67,8 +72,32 @@ for attempt in range(45):
 else:
     raise RuntimeError("Worker did not become ready")
 
-workers = defaultdict(list)
-results = []
+# Index compact numeric arrays by worker sequence. Responses can finish out of order.
+workers = {}
+latencies = array("d")
+resident = array("Q")
+
+
+def observe(result):
+    worker, number, heap, elapsed, live, rss = result
+    assert 1 <= number <= COUNT + 1
+    if worker not in workers:
+        assert len(workers) < 2, "Unexpected worker restart"
+        workers[worker] = array("Q"), array("Q")
+    heaps, retained = workers[worker]
+    if number > len(heaps):
+        missing = number - len(heaps)
+        heaps.extend(array("Q", [0]) * missing)
+        retained.extend(array("Q", [0]) * missing)
+    assert not heaps[number - 1] and heap, "Duplicate response or missing heap measurement"
+    heaps[number - 1] = heap
+    retained[number - 1] = live
+    latencies.append(elapsed)
+    resident.append(rss)
+    if len(latencies) % 100000 == 0:
+        print(f"Checked {len(latencies)} responses", flush=True)
+
+
 pending = deque()
 started = monotonic()
 try:
@@ -76,13 +105,14 @@ try:
         for i in range(1, COUNT + 1):
             # Limit queued work when the server falls behind the requested rate.
             if len(pending) >= 12:
-                results.append(pending.popleft().result())
+                observe(pending.popleft().result())
             if RPS:
                 delay = started + (i - 1) / RPS - monotonic()
                 if delay > 0:
                     sleep(delay)
             pending.append(clients.submit(fetch, i))
-        results.extend(future.result() for future in pending)
+        for future in pending:
+            observe(future.result())
 finally:
     for connection in connections:
         connection.close()
@@ -90,31 +120,32 @@ duration = monotonic() - started
 print(f"Elapsed {duration:.2f} s, achieved {COUNT / duration:.1f} req/s, sampled {len(sampled)}/{COUNT}")
 if RPS:
     assert COUNT / duration >= 0.95 * RPS, "Throughput below 95% of target"
-for worker, number, heap, elapsed, previous_live, rss in results:
-    workers[worker].append((number, heap, previous_live))
 assert len(workers) == 2, "Unexpected worker restart or missing worker"
-for samples in workers.values():
-    samples.sort()
-    assert len(samples) >= 10
-    assert all(b[0] == a[0] + 1 for a, b in zip(samples, samples[1:])), "Missing worker response"
-    assert samples[-1][1] <= samples[len(samples) // 2][1] + 8 * 1024**2, "Heap growth"
+assert len(latencies) == COUNT and sum(len(heaps) for heaps, _ in workers.values()) == COUNT + 1
+for heaps, retained in workers.values():
+    # The readiness probe consumed sequence number 1 on one worker.
+    if not heaps[0]:
+        heaps.pop(0)
+        retained.pop(0)
+    assert len(heaps) >= 10 and all(heaps), "Missing worker response"
+    assert heaps[-1] <= heaps[len(heaps) // 2] + 8 * 1024**2, "Heap growth"
     # Compare windows, so the last request type and a periodic metric flush do not bias the result.
-    window = min(500, len(samples) // 5)
-    mid = len(samples) // 2
-    baseline = median(row[2] for row in samples[mid - window:mid])
-    final = median(row[2] for row in samples[-window:])
+    window = min(500, len(retained) // 5)
+    mid = len(retained) // 2
+    baseline = median(retained[mid - window:mid])
+    final = median(retained[-window:])
     print("Median live PHP bytes at midpoint and end:", baseline, final)
     assert final <= baseline + 1024**2, "Retained PHP memory grew by more than 1 MiB"
 window = min(1000, COUNT // 5)
 midpoint = COUNT // 2
-rss_mid = median(r[5] for r in results[midpoint - window:midpoint])
-rss_end = median(r[5] for r in results[-window:])
-if rss_mid and rss_end:
-    print("Process RSS at midpoint and end (KiB):", rss_mid, rss_end)
-    assert rss_end <= rss_mid + 32 * 1024, "Process RSS grew by more than 32 MiB"
-times = quantiles([r[3] for r in results[50:]], n=100)
+rss_mid = median(resident[midpoint - window:midpoint])
+rss_end = median(resident[-window:])
+assert rss_mid and rss_end, "Linux worker RSS is missing"
+print("Process RSS at midpoint and end (KiB):", rss_mid, rss_end)
+assert rss_end <= rss_mid + 32 * 1024, "Process RSS grew by more than 32 MiB"
+times = quantiles(latencies[50:], n=100)
 print(f"{COUNT} responses, p50 {times[49]:.2f} ms, p95 {times[94]:.2f} ms, p99 {times[98]:.2f} ms")
-print("Requests and peak allocated bytes per worker", [(len(v), max(h for _, h, _ in v)) for v in workers.values()])
+print("Requests and peak allocated bytes per worker", [(len(h), max(h)) for h, _ in workers.values()])
 assert times[94] < 1000, "Worker p95 exceeded the one-second CI guardrail"
 
 
@@ -124,7 +155,7 @@ def inspect(lines):
     detail = set()
     drops = False
     for line in lines:
-        for secret in [TOKEN, "private-value", "private-literal", "private-cache-key"]:
+        for secret in [TOKEN, "private-value", "private-literal", "private-cache-key", "private-baggage", "experiment=run-"]:
             assert secret not in line, "Private data found in export"
         data = json.loads(line)
         for resource in data.get("resourceMetrics", []):
@@ -153,6 +184,11 @@ def inspect(lines):
                     attrs = {a["key"]: a["value"] for a in span["attributes"]}
                     events = [e for e in span.get("events", []) if e["name"] == "traceway.db.query"]
                     assert len(events) == int(i == 1), "Diagnostic state escaped its request"
+                    if i <= 10 or i % 20 not in (0, 1, 2):
+                        assert int(attrs["traceway.db.query.max_repeat_count"]["intValue"]) == 2
+                        assert int(attrs["traceway.db.query.n_plus_one_candidates"]["intValue"]) == 1
+                    else:
+                        assert "traceway.db.query.max_repeat_count" not in attrs
                     if i <= 2:
                         assert "REDACTED" in str(attrs["http.request.header.x-traceway-diagnostics"])
                     if i == 1:

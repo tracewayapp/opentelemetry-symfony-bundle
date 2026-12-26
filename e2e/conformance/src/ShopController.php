@@ -18,6 +18,7 @@ use Symfony\Component\Notifier\Recipient\Recipient;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Contracts\Cache\TagAwareCacheInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Traceway\OpenTelemetryBundle\BaggageInterface;
 use Traceway\OpenTelemetryBundle\TracingInterface;
 use Twig\Environment;
 
@@ -35,6 +36,7 @@ final class ShopController
         private readonly MailerInterface $mailer,
         private readonly LoggerInterface $logger,
         private readonly TracingInterface $tracing,
+        private readonly BaggageInterface $baggage,
         private readonly NotifierInterface $notifier,
         private readonly RateLimiterFactoryInterface $ordersLimiter,
     ) {
@@ -48,7 +50,13 @@ final class ShopController
         $this->twig->render('page');
         $this->bus->dispatch(new Order());
 
-        return new Response($id, headers: ['Content-Type' => 'text/plain']);
+        $state = match ($this->baggage->all()) {
+            [] => 'empty',
+            ['experiment' => 'run-'.$id] => 'current',
+            default => 'unexpected',
+        };
+
+        return new Response($id, headers: ['Content-Type' => 'text/plain', 'X-Test-Baggage' => $state]);
     }
 
     public function checkout(): Response

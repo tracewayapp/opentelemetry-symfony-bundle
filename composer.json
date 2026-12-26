@@ -17,11 +17,13 @@
     },
     "require": {
         "php": ">=8.1",
+        "composer-runtime-api": "^2.1",
         "open-telemetry/api": "^1.9",
         "open-telemetry/context": "^1.5",
         "open-telemetry/sdk": "^1.14",
         "open-telemetry/sem-conv": "^1.38",
         "symfony/config": "^6.4 || ^7.0 || ^8.0",
+        "symfony/deprecation-contracts": "^2.5 || ^3.0",
         "symfony/console": "^6.4 || ^7.0 || ^8.0",
         "symfony/dependency-injection": "^6.4 || ^7.0 || ^8.0",
         "symfony/event-dispatcher": "^6.4 || ^7.0 || ^8.0",
@@ -31,6 +33,12 @@
         "symfony/yaml": "^6.4 || ^7.0 || ^8.0"
     },
     "suggest": {
+        "api-platform/metadata": "Identify API Platform operations on HTTP request spans",
+        "ext-opentelemetry": "Hook native Redis methods when Redis tracing is enabled",
+        "ext-redis": "Trace native Redis calls with the OpenTelemetry extension",
+        "predis/predis": "Trace Predis operations",
+        "symfony/security-http": "Trace authentication events",
+        "symfony/workflow": "Trace workflow transitions",
         "open-telemetry/contrib-aws": "Required for native AWS X-Ray support (open_telemetry.traces.propagator: xray and open_telemetry.traces.id_generator: xray)",
         "open-telemetry/exporter-otlp": "Required to export traces via OTLP (the most common protocol for OpenTelemetry backends)",
         "php-http/guzzle7-adapter": "HTTP transport for the OTLP exporter (or use any PSR-18 client)",
@@ -57,6 +65,7 @@
         "symfony/monolog-bundle": "Required when logs.export.enabled is true — wires OtelLogHandler into Monolog's handler stack"
     },
     "require-dev": {
+        "api-platform/metadata": "^3.4 || ^4.0",
         "doctrine/dbal": "^4.0",
         "guzzlehttp/guzzle": "^7.4 || ^8.0",
         "monolog/monolog": "^3.0",
@@ -64,6 +73,7 @@
         "php-cs-fixer/shim": "^3.0",
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^10.0 || ^11.0 || ^12.0 || ^13.0",
+        "predis/predis": "^3.8.2",
         "symfony/ai-agent": "^1.0@beta",
         "symfony/ai-platform": "^1.0@beta",
         "symfony/cache": "^6.4 || ^7.0 || ^8.0",
@@ -79,6 +89,8 @@
         "symfony/rate-limiter": "^6.4 || ^7.0 || ^8.0",
         "symfony/scheduler": "^6.4 || ^7.0 || ^8.0",
         "symfony/security-core": "^6.4 || ^7.0 || ^8.0",
+        "symfony/security-http": "^6.4 || ^7.0 || ^8.0",
+        "symfony/workflow": "^6.4 || ^7.0 || ^8.0",
         "twig/twig": "^3.0 || ^4.0"
     },
     "conflict": {

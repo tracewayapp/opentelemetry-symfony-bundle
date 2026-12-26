@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Tests\Ai;
 
 use OpenTelemetry\Context\Context;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Console\Command\Command;
@@ -16,7 +17,9 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Handler\HandlersLocator;
 use Symfony\Component\Messenger\MessageBus;
+use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\StackInterface;
 use Traceway\OpenTelemetryBundle\Ai\ContentMiddleware;
@@ -105,5 +108,76 @@ final class ContentPolicyTest extends TestCase
     {
         $this->expectException(InvalidConfigurationException::class);
         (new OpenTelemetryExtension())->load([['traces' => ['ai' => ['excluded_content' => ['typo']]]]], new ContainerBuilder());
+    }
+
+    public function testOnlySelectedOperationsCanCaptureContentAndExclusionsAlwaysWin(): void
+    {
+        $stack = new RequestStack();
+        $policy = new ContentPolicy($stack, ['shop_private*'], ['app:private'], ['shop_*_public'], ['app:*'], true);
+        self::assertTrue($policy->denied());
+        $output = new NullOutput();
+        $input = new ArrayInput([]);
+        $command = new Command('app:answer');
+        $policy->onCommand(new ConsoleCommandEvent($command, $input, $output));
+        self::assertFalse($policy->denied());
+        $stack->push($request = new Request(attributes: ['_route' => 'shop_support_public']));
+        self::assertFalse($policy->denied());
+        $request->attributes->set('_route', 'shop_private_public');
+        self::assertTrue($policy->denied());
+        $stack->push(new Request(attributes: ['_route' => 'shop_help_public']));
+        self::assertTrue($policy->denied(), 'An excluded parent remains private.');
+        $stack->pop();
+        $request->attributes->set('_route', 'shop_admin');
+        self::assertTrue($policy->denied(), 'An unmatched route cannot inherit permission from the command.');
+        $stack->pop();
+
+        $observed = [];
+        $bus = new MessageBus([
+            new ContentMiddleware([\DateTimeImmutable::class], [\DateTimeInterface::class, 'std*']),
+            new HandleMessageMiddleware(new HandlersLocator(['*' => [static function () use ($policy, &$observed): void {
+                $observed[] = $policy->denied();
+            }]])),
+        ]);
+        $bus->dispatch(new \DateTime());
+        $bus->dispatch(new \DateTimeImmutable());
+        $bus->dispatch(new \ArrayObject());
+        $bus->dispatch(new \stdClass());
+        self::assertSame([false, true, true, false], $observed);
+        self::assertFalse($policy->denied());
+        $policy->onTerminate(new ConsoleTerminateEvent($command, $input, $output, 0));
+        self::assertTrue($policy->denied());
+
+        $policy->onCommand(new ConsoleCommandEvent(new Command('app:private'), $input, $output));
+        $bus->dispatch(new \DateTime());
+        self::assertTrue($observed[4], 'An excluded command also blocks eligible messages.');
+        unset($input);
+        gc_collect_cycles();
+        self::assertTrue($policy->denied());
+    }
+
+    public function testSelectedCommandsDoNotEnableAllWorkerMessages(): void
+    {
+        $container = new ContainerBuilder();
+        (new OpenTelemetryExtension())->load([['traces' => ['ai' => [
+            'record_content' => true,
+            'included_commands' => ['app:*'],
+        ]]]], $container);
+        self::assertTrue($container->getDefinition('open_telemetry.ai.content_policy')->hasTag('kernel.event_subscriber'));
+        self::assertSame([[], [], true], $container->getDefinition('open_telemetry.ai.content_middleware')->getArguments());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function invalidPatterns(): iterable
+    {
+        foreach (['two words', 'admin**', '[ab]', 'message?', str_repeat('x', 256)] as $pattern) {
+            yield $pattern => [$pattern];
+        }
+    }
+
+    #[DataProvider('invalidPatterns')]
+    public function testInvalidPatternsFailAtCompileTime(string $pattern): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        (new OpenTelemetryExtension())->load([['traces' => ['ai' => ['included_routes' => [$pattern]]]]], new ContainerBuilder());
     }
 }

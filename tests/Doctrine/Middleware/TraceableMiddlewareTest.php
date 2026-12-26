@@ -10,6 +10,7 @@ use Doctrine\DBAL\Driver\Statement;
 use OpenTelemetry\API\Globals;
 use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBudget;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\QueryDiagnostics;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableDriver;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableMiddleware;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
@@ -140,6 +141,85 @@ final class TraceableMiddlewareTest extends TestCase
         }
 
         self::assertCount(1, $this->exporter->getSpans());
+    }
+
+    public function testDiagnosticsGroupLiteralValuesAndPreparedQueriesEvenWithoutChildSpans(): void
+    {
+        $connection = $this->connect(new TraceableMiddleware(
+            recordStatements: false,
+            minDurationMs: 1000,
+            diagnostics: new QueryDiagnostics(repeatThreshold: 3, slowQueryMs: 1000),
+        ));
+        $this->inRequest(static function () use ($connection): void {
+            $connection->exec('SELECT name FROM secret_table WHERE id = 1 /* private */');
+            $connection->exec("SELECT name FROM secret_table WHERE id = 'sensitive'");
+            $connection->prepare('SELECT name FROM secret_table WHERE id = ?')->execute();
+            $connection->exec('SELECT name FROM secret_table WHERE id = 9');
+            $connection->exec('BEGIN');
+        });
+        $this->inRequest(static function () use ($connection): void {
+            $connection->exec('SELECT name FROM secret_table WHERE id = 10');
+        });
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(2, $spans);
+        self::assertSame(1, $spans[0]->getAttributes()->get('traceway.db.query.n_plus_one_candidates'));
+        self::assertSame(1, $spans[0]->getAttributes()->get('traceway.db.query.repeated_patterns'));
+        self::assertSame(4, $spans[0]->getAttributes()->get('traceway.db.query.max_repeat_count'));
+        self::assertCount(1, $spans[0]->getEvents());
+        $event = $spans[0]->getEvents()[0];
+        self::assertSame('traceway.db.query.repeated', $event->getName());
+        self::assertSame([
+            'db.operation.name' => 'SELECT',
+            'traceway.db.query.pattern' => 1,
+            'traceway.db.query.count' => 3,
+            'traceway.db.query.n_plus_one_candidate' => true,
+        ], $event->getAttributes()->toArray());
+        self::assertCount(0, $spans[1]->getEvents());
+        self::assertNull($spans[1]->getAttributes()->get('traceway.db.query.max_repeat_count'));
+    }
+
+    public function testSlowQueriesAndPatternTrackingHaveIndependentLimits(): void
+    {
+        $diagnostics = new QueryDiagnostics(repeatThreshold: 2, slowQueryMs: 100, maxPatterns: 1, maxEvents: 2);
+        self::assertNull($diagnostics->record('SELECT 1', 'sqlite', null, 100_000_000));
+        $this->inRequest(static function () use ($diagnostics): void {
+            self::assertSame(1, $diagnostics->record('UPDATE items SET x = 1', 'sqlite', null, 100_000_000));
+            self::assertSame(1, $diagnostics->record('UPDATE items SET x = 2', 'sqlite', null, 0));
+            self::assertNull($diagnostics->record('UPDATE items SET x = 3', 'sqlite', 'other-db', 200_000_000));
+            self::assertNull($diagnostics->record(str_repeat('a', 8193), 'sqlite', null, 250_000_000));
+        });
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(3, $span->getAttributes()->get('traceway.db.query.slow_count'));
+        self::assertSame(2, $span->getAttributes()->get('traceway.db.query.events_dropped'));
+        self::assertSame(2, $span->getAttributes()->get('traceway.db.query.untracked'));
+        self::assertNull($span->getAttributes()->get('traceway.db.query.n_plus_one_candidates'));
+        self::assertCount(2, $span->getEvents());
+        self::assertSame('traceway.db.query.slow', $span->getEvents()[0]->getName());
+        self::assertSame(0.1, $span->getEvents()[0]->getAttributes()->get('traceway.db.query.duration'));
+        self::assertFalse($span->getEvents()[1]->getAttributes()->get('traceway.db.query.n_plus_one_candidate'));
+    }
+
+    public function testPatternNumbersLinkToChildSpansAndProfilesReleaseTheirOwners(): void
+    {
+        $diagnostics = new QueryDiagnostics(repeatThreshold: 2, maxEvents: 0);
+        $connection = $this->connect(new TraceableMiddleware(recordStatements: false, maxSpansPerTrace: 1, diagnostics: $diagnostics));
+        $weak = null;
+        $this->inRequest(static function () use ($connection, &$weak): void {
+            $weak = \WeakReference::create(MainSpan::current());
+            $connection->exec('SELECT 1');
+            $connection->exec('SELECT 2');
+        });
+        $spans = $this->exporter->getSpans();
+        self::assertSame(1, $spans[0]->getAttributes()->get('traceway.db.query.pattern'));
+        self::assertSame(1, $spans[1]->getAttributes()->get('traceway.db.query.events_dropped'));
+        self::assertSame(1, $spans[1]->getAttributes()->get('traceway.db.query.n_plus_one_candidates'));
+        self::assertCount(0, $spans[1]->getEvents());
+        unset($spans);
+        $this->exporter->getStorage()->exchangeArray([]);
+        gc_collect_cycles();
+        self::assertNull($weak->get());
     }
 
     public function testTraceContextIsAppendedToTheStatementTheDatabaseSees(): void

@@ -19,6 +19,9 @@ create directly with `new` can bypass service decoration.
 | Scheduler | `CONSUMER` | Task, schedule, trigger, next run and cancellation |
 | Mailer | `PRODUCER`, `CLIENT` | Message creation and transport delivery, recipient count, message ID and transport selection |
 | Doctrine DBAL 3.6+ and 4.x | `CLIENT` | Queries, affected tables, transactions and connection failures. SQL text is opt-in. |
+| Redis and Predis | `CLIENT` | [Command name and outcome](integrations.md#redis) when enabled |
+| API Platform | Existing `SERVER` span | [Operation and resource](integrations.md#api-platform) when enabled |
+| Workflow and Security | Current span | [Completed transitions](integrations.md#workflow) and [authentication events](integrations.md#security) when enabled |
 | Symfony Lock | `INTERNAL` | [Lock acquisition](configuration.md#symfony-lock) time and outcome when enabled |
 | Symfony Notifier | `INTERNAL` | [Notification sends](integrations.md) when enabled |
 | Symfony RateLimiter | `INTERNAL` | [Limiter decisions or storage calls](integrations.md) depending on the Symfony version |
@@ -101,6 +104,8 @@ such header by default.
 
 - Review [4.4 changes and verification](4.4.md), including the worker
   tests and the checks for deployments upgrading from 4.2.1.
+- [Limit baggage, select AI operations and investigate repeated queries](diagnostics.md).
+- [Choose an OTLP receiver](deployment-examples.md) or [move from Worldia](migrating-from-worldia.md).
 - [Protect sensitive data](privacy.md) before turning on content capture.
 - [Configure native OTLP/gRPC](grpc.md) and check delivery to a Collector.
 - [Import the Grafana dashboard and configure Prometheus alerts](monitoring.md).

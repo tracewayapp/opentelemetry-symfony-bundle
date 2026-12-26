@@ -1,14 +1,22 @@
 """Compare two trusted checkouts with the same PHP executable and dependencies."""
+import argparse
 import json
 from pathlib import Path
 from statistics import median
 from subprocess import check_output, run
-import sys
+
 
 HERE = Path(__file__).resolve().parent
 CURRENT = HERE.parents[1]
-BASELINE = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("baseline", type=Path)
+parser.add_argument("--max-regression", type=int, default=25, help="Allowed median regression in percent")
+args = parser.parse_args()
+BASELINE = args.baseline.resolve()
+if BASELINE == CURRENT or args.max_regression < 0:
+    parser.error("Choose another checkout and a nonnegative regression limit.")
 PHP = ["php", "-d", "opcache.enable_cli=1"]
+run([*PHP, HERE / "memory.php", CURRENT], check=True)
 fixture = check_output([*PHP, HERE / "upgrade.php", BASELINE, "produce"])
 run([*PHP, HERE / "upgrade.php", CURRENT, "consume"], input=fixture, check=True)
 
@@ -29,5 +37,5 @@ for mode in ("unsampled", "sampled"):
     p95 = median(t["p95"] for t in times[CURRENT])
     print(f"{mode}: {before:.1f} -> {after:.1f} us, candidate p95 {p95:.1f} us, "
           f"over bare {after - bare:+.1f} us")
-    if after > 1.25 * before:
-        raise SystemExit(f"{mode} median regressed by more than 25%")
+    if after > (1 + args.max_regression / 100) * before:
+        raise SystemExit(f"{mode} median regressed by more than {args.max_regression}%")

@@ -66,10 +66,14 @@ final class ConformanceKernel extends Kernel
                 'rate_limiter' => !$worker,
                 'max_spans_per_trace' => $worker ? 10 : 0,
                 'cache' => ['psr6' => $worker, 'min_duration_ms' => $worker ? 1000 : 0],
-                'doctrine' => ['record_statements' => $worker ? false : 'sanitized'],
+                'baggage' => ['enabled' => $worker, 'allowed_keys' => ['experiment']],
+                'doctrine' => [
+                    'record_statements' => $worker ? false : 'sanitized',
+                    'diagnostics' => ['enabled' => $worker, 'repeat_threshold' => 2],
+                ],
                 'captured_request_headers' => ['X-Tenant', 'X-Traceway-Diagnostics'],
             ],
-            'metrics' => ['enabled' => true, 'health' => $worker, 'messenger' => true, 'doctrine' => true, 'http_server' => true, 'http_client' => true, 'mailer' => true],
+            'metrics' => ['enabled' => true, 'health' => true, 'messenger' => ['enabled' => true, 'worker' => !$worker], 'doctrine' => true, 'http_server' => true, 'http_client' => true, 'mailer' => true],
             'logs' => ['export' => ['enabled' => true, 'level' => 'error']],
         ]);
 
@@ -97,6 +101,7 @@ final class ConformanceKernel extends Kernel
                 service('mailer.mailer'),
                 service('logger'),
                 service('open_telemetry.tracing'),
+                service('open_telemetry.baggage'),
                 service(NotifierInterface::class),
                 service(RateLimiterFactoryInterface::class.' $ordersLimiter'),
             ])

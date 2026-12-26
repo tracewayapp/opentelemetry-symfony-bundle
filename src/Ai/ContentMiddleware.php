@@ -8,28 +8,42 @@ use OpenTelemetry\Context\Context;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\StackInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 
-/** @internal Keep the exclusion local to the handling context, including nested dispatch. */
+/** @internal Keep the message policy local to the handling context, including nested dispatch. */
 final class ContentMiddleware implements MiddlewareInterface
 {
-    /** @param list<string> $messages */
-    public function __construct(private readonly array $messages)
-    {
+    /**
+     * @param list<string> $messages
+     * @param list<string> $included
+     */
+    public function __construct(
+        private readonly array $messages,
+        private readonly array $included = [],
+        private readonly bool $selective = false,
+    ) {
     }
 
     public function handle(Envelope $envelope, StackInterface $stack): Envelope
     {
-        foreach ($this->messages as $type) {
-            if ($envelope->getMessage() instanceof $type) {
-                $scope = ContentPolicy::block(Context::getCurrent())->activate();
-                try {
-                    return $stack->next()->handle($envelope, $stack);
-                } finally {
-                    $scope->detach();
-                }
-            }
+        if (FiberContext::isUnbound()) {
+            return $stack->next()->handle($envelope, $stack);
         }
 
-        return $stack->next()->handle($envelope, $stack);
+        $message = $envelope->getMessage();
+        if (OperationPattern::matches($message, $this->messages)) {
+            $context = ContentPolicy::block(Context::getCurrent());
+        } elseif ($this->selective || [] !== $this->included) {
+            $context = ContentPolicy::forMessage(Context::getCurrent(), OperationPattern::matches($message, $this->included));
+        } else {
+            return $stack->next()->handle($envelope, $stack);
+        }
+
+        $scope = $context->activate();
+        try {
+            return $stack->next()->handle($envelope, $stack);
+        } finally {
+            $scope->detach();
+        }
     }
 }

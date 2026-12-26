@@ -6,12 +6,11 @@ cd "$(dirname "$0")"
 SEMCONV_VERSION="${SEMCONV_VERSION:-v1.46.0}"
 WEAVER_VERSION="${WEAVER_VERSION:-v0.30.0}"
 REGISTRY="${REGISTRY:-https://github.com/open-telemetry/semantic-conventions/archive/refs/tags/${SEMCONV_VERSION}.zip[model]}"
-CONTAINER=traceway-conformance
+CONTAINER="traceway-conformance-$$"
 
 mkdir -p output
 [ -d vendor ] || composer install --no-interaction --quiet
 
-docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
 docker run -d --name "$CONTAINER" -v "$PWD/weaver.toml:/conformance/weaver.toml:ro" ${REGISTRY_MOUNT:+-v "$REGISTRY_MOUNT"} \
     -p 127.0.0.1:28318:4318 -p 127.0.0.1:28320:4320 "otel/weaver:${WEAVER_VERSION}" \

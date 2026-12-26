@@ -16,6 +16,7 @@ use OpenTelemetry\SemConv\Attributes\UrlAttributes;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
@@ -30,6 +31,7 @@ use Traceway\OpenTelemetryBundle\Routing\RouteTemplateResolver;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
+use Traceway\OpenTelemetryBundle\Util\StreamFailure;
 
 /**
  * Emits OpenTelemetry metrics for Symfony HTTP server requests.
@@ -178,7 +180,40 @@ final class OpenTelemetryMetricsSubscriber implements EventSubscriberInterface, 
     {
         $token = $event->isMainRequest() ? $this->tokens[$event->getRequest()][0] ?? null : null;
         if (null !== $token) {
-            $this->keepResponse($token, $event->getRequest(), $event->getResponse());
+            $response = $event->getResponse();
+            $this->keepResponse($token, $event->getRequest(), $response);
+            if ($response instanceof StreamedResponse && null !== ($callback = $response->getCallback())) {
+                $subscriber = \WeakReference::create($this);
+                $response->setCallback(static function () use ($subscriber, $token, $callback): void {
+                    try {
+                        $callback();
+                    } catch (\Throwable $e) {
+                        $subscriber->get()?->streamFailed($token, $e, headers_sent());
+
+                        throw $e;
+                    }
+                });
+            }
+        }
+    }
+
+    private function streamFailed(int $token, \Throwable $error, bool $headersSent): void
+    {
+        if (!isset($this->measurements[$token]['response'])) {
+            return;
+        }
+
+        $response = &$this->measurements[$token]['response'];
+        $response['at'] = hrtime(true);
+        $response['responseSize'] = null;
+        $status = StreamFailure::statusCode($error, $headersSent);
+        if (null !== $status) {
+            $response['attributes'][HttpAttributes::HTTP_RESPONSE_STATUS_CODE] = $status;
+        }
+        if (null === $status || $status >= $this->errorStatusThreshold) {
+            $response['attributes'][ErrorAttributes::ERROR_TYPE] = ErrorTypeResolver::resolve($error);
+        } else {
+            unset($response['attributes'][ErrorAttributes::ERROR_TYPE]);
         }
     }
 

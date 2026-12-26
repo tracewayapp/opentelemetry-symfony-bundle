@@ -206,6 +206,23 @@ final class AiInstrumentationTest extends TestCase
         }
     }
 
+    public function testPositiveSelectionGatesBothRequestAndDeferredResponseContent(): void
+    {
+        $stack = new RequestStack();
+        $policy = new ContentPolicy($stack, ['private_*'], [], ['*_assist']);
+        $platform = new TracedPlatform(MockPlatformFactory::createPlatform(static fn () => 'answer'), 'openai', content: new ContentRecorder(), policy: $policy);
+        foreach (['public_assist' => true, 'private_assist' => false, 'other' => false] as $route => $expected) {
+            $stack->push(new Request(attributes: ['_route' => $route]));
+            $result = $platform->invoke($route, 'question');
+            $stack->pop();
+            self::assertSame('answer', $result->asText());
+            $attributes = $this->span('chat '.$route)->getAttributes();
+            self::assertSame($expected, null !== $attributes->get('gen_ai.input.messages'));
+            self::assertSame($expected, null !== $attributes->get('gen_ai.output.messages'));
+            self::assertSame($route, $attributes->get('gen_ai.request.model'));
+        }
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function executors(): iterable
     {

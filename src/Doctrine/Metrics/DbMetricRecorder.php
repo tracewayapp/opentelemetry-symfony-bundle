@@ -9,6 +9,7 @@ use OpenTelemetry\API\Metrics\HistogramInterface;
 use OpenTelemetry\API\Metrics\MeterInterface;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBuilder;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\SqlSummary;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -43,6 +44,10 @@ final class DbMetricRecorder
     public function record(string $sql, int|float $start, ?\Throwable $exception): void
     {
         try {
+            if (FiberContext::isUnbound()) {
+                return;
+            }
+
             $attributes = $this->baseAttributes();
 
             $summary = SqlSummary::of($sql, $this->dbSystem);

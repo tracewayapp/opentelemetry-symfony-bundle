@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
+use Symfony\Component\Yaml\Yaml;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Configuration;
 
 final class ConfigurationTest extends TestCase
@@ -19,6 +20,16 @@ final class ConfigurationTest extends TestCase
     {
         $this->processor = new Processor();
         $this->configuration = new Configuration();
+    }
+
+    public function testConfigurationReferenceListsEveryDefault(): void
+    {
+        $guide = file_get_contents(\dirname(__DIR__, 2).'/docs/configuration.md');
+        self::assertIsString($guide);
+        self::assertSame(1, preg_match('/^## Complete Defaults.*?```yaml\n(.*?)\n```/ms', $guide, $block));
+        $defaults = Yaml::parse($block[1])['open_telemetry'];
+        self::assertEquals($this->process([[]]), $defaults);
+        self::assertEquals($defaults, $this->process([$defaults]));
     }
 
     public function testDoctrineConnectionsRejectBlankNames(): void

@@ -38,7 +38,7 @@ use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
  * Attributes:
  *   - messaging.system.name           -> "symfony_mailer"
  *   - messaging.operation.name   -> "send"
- *   - messaging.operation.type   -> "send"
+ *   - messaging.operation.type   -> "send" on the duration histogram
  *   - messaging.destination.name (conditional) -> X-Transport header value
  *   - error.type                 (on failure)  -> exception FQCN (parent for anonymous)
  */
@@ -112,7 +112,7 @@ final class MeteredTransports implements TransportInterface, ResetInterface
         $this->getSentCounter()->add(1, $attributes);
 
         $durationSeconds = (hrtime(true) - $start) / 1_000_000_000;
-        $this->getDurationHistogram()->record($durationSeconds, $attributes);
+        $this->getDurationHistogram()->record($durationSeconds, $attributes + ['messaging.operation.type' => 'send']);
     }
 
     /**
@@ -120,10 +120,7 @@ final class MeteredTransports implements TransportInterface, ResetInterface
      */
     private function baseAttributes(): array
     {
-        return $this->messaging->system('symfony_mailer') + [
-            'messaging.operation.name' => 'send',
-            'messaging.operation.type' => 'send',
-        ];
+        return $this->messaging->system('symfony_mailer') + $this->messaging->metricOperation('send');
     }
 
     private function getDurationHistogram(): HistogramInterface

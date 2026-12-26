@@ -108,9 +108,11 @@ Enable `metrics.messenger.enabled` for the default bus. Set
 | `messaging.client.sent.messages` | Counter | `{message}` | A transport receives a dispatch |
 
 Both paths use `messaging.system.name`, `messaging.operation.name`,
-`messaging.operation.type`, `messaging.destination.name` when known and
-`error.type` on failure. During the [4.3 migration][upgrade], you can enable
-`open_telemetry.legacy_messaging_system` to keep `messaging.system` too.
+`messaging.destination.name` when known and `error.type` on failure.
+In 4.4, only the client duration histogram also carries `messaging.operation.type`.
+Use `messaging.operation.name` to filter the counters and processing duration.
+During the [migration][upgrade], `open_telemetry.legacy_messaging_system`
+restores the previous metric labels and `messaging.system`.
 
 `excluded_queues` matches transport names on receipt and sender aliases on
 dispatch. The sender class is the fallback when no alias is available. A

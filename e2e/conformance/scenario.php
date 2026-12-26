@@ -12,6 +12,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
+use Symfony\Component\Messenger\Stamp\RedeliveryStamp;
 use Symfony\Component\Messenger\Worker;
 use Traceway\OpenTelemetryBundle\Conformance\ConformanceKernel;
 use Traceway\OpenTelemetryBundle\Conformance\Order;
@@ -60,7 +61,8 @@ foreach (['/checkout/7?sig=secret' => 200, '/fail' => 500, '/stream' => 200, '/m
 // Dispatched here, since the kernel empties in-memory transports between requests.
 $bus = $container->get('conformance.messenger.default_bus');
 $bus->dispatch(new Order());
-$bus->dispatch(new Order(isValid: false));
+$bus->dispatch(new Order(isValid: false), [new RedeliveryStamp(1)]);
+\Traceway\OpenTelemetryBundle\Instrumentation\Health::record('conformance.probe');
 $dispatcher = $container->get('conformance.event_dispatcher');
 $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(2));
 (new Worker(['async' => $container->get('conformance.messenger.transport.async')], $bus, $dispatcher))->run(['sleep' => 0, 'time_limit' => 5]);

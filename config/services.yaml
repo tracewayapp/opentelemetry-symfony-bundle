@@ -102,6 +102,24 @@ services:
             - { name: console.command, command: 'traceway:doctor|debug:traceway', description: 'Diagnose Traceway OpenTelemetry configuration and wiring' }
     Traceway\OpenTelemetryBundle\Command\DoctorCommand: '@open_telemetry.doctor.command'
 
+    open_telemetry.command.setup:
+        class: Traceway\OpenTelemetryBundle\Command\SetupCommand
+        tags:
+            - { name: console.command, command: 'traceway:setup', description: 'Preview a Symfony and OTLP configuration without writing files' }
+    Traceway\OpenTelemetryBundle\Command\SetupCommand: '@open_telemetry.command.setup'
+
+    open_telemetry.command.benchmark:
+        class: Traceway\OpenTelemetryBundle\Command\BenchmarkCommand
+        tags:
+            - { name: console.command, command: 'traceway:benchmark', description: 'Measure local span overhead without exporting telemetry' }
+    Traceway\OpenTelemetryBundle\Command\BenchmarkCommand: '@open_telemetry.command.benchmark'
+
+    open_telemetry.command.debug_trace:
+        class: Traceway\OpenTelemetryBundle\Command\DebugTraceCommand
+        tags:
+            - { name: console.command, command: 'traceway:debug:trace', description: 'Inspect a sample trace captured locally in memory' }
+    Traceway\OpenTelemetryBundle\Command\DebugTraceCommand: '@open_telemetry.command.debug_trace'
+
     open_telemetry.command.debug_config:
         class: Traceway\OpenTelemetryBundle\Command\DebugConfigCommand
         arguments:
@@ -122,7 +140,7 @@ services:
             $env: '@open_telemetry.doctor.env_reader'
             $enabled: '%open_telemetry.enabled%'
         tags:
-            - { name: console.command, command: 'traceway:test-export', description: 'Send one synthetic span to the OTLP/HTTP trace receiver' }
+            - { name: console.command, command: 'traceway:test-export', description: 'Send synthetic traces, metrics or logs to OTLP/HTTP receivers' }
     Traceway\OpenTelemetryBundle\Command\TestExportCommand: '@open_telemetry.command.test_export'
 
     open_telemetry.doctor.check_runner:

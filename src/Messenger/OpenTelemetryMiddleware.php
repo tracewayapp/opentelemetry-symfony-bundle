@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Messenger;
 
+use OpenTelemetry\API\Baggage\Baggage as SdkBaggage;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
@@ -20,6 +21,8 @@ use Symfony\Component\Messenger\Stamp\RedeliveryStamp;
 use Symfony\Component\Messenger\Stamp\SentStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
@@ -64,12 +67,13 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         private readonly array $excludedMessages = [],
         private readonly MessagingAttributes $messaging = new MessagingAttributes(),
         private readonly ?SpanCustomization $customization = null,
+        private readonly ?Baggage $baggage = null,
     ) {
     }
 
     public function handle(Envelope $envelope, StackInterface $stack): Envelope
     {
-        if (!$this->isEnabled()) {
+        if (FiberContext::isUnbound() || !$this->isEnabled()) {
             return $stack->next()->handle($envelope, $stack);
         }
 
@@ -78,7 +82,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         }
 
         if ($this->excludeScheduledMessages && ScheduledRun::isDirect($envelope)) {
-            return $stack->next()->handle(ScheduledRun::isForwarded($envelope) ? self::withTraceContext($envelope) : $envelope, $stack);
+            return $stack->next()->handle(ScheduledRun::isForwarded($envelope) ? $this->withTraceContext($envelope) : $envelope, $stack);
         }
 
         if ($this->isConsuming($envelope)) {
@@ -130,7 +134,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         $open = OpenSpan::activate($this, $span);
 
         try {
-            $envelope = self::withTraceContext($envelope);
+            $envelope = $this->withTraceContext($envelope);
             $envelope = $stack->next()->handle($envelope, $stack);
 
             $destinations = $systems = [];
@@ -197,7 +201,8 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         /** @var TraceContextStamp|null $stamp */
         $stamp = $envelope->last(TraceContextStamp::class);
         if (null !== $stamp && [] !== $stamp->getHeaders()) {
-            $extracted = Globals::propagator()->extract($stamp->getHeaders(), null, $parentContext);
+            $extracted = $this->baggage?->extract($stamp->getHeaders(), $parentContext)
+                ?? Globals::propagator()->extract($stamp->getHeaders(), null, $parentContext);
             if ($isBatchFlush) {
                 // Its messages come from different traces, which the links added below lead to.
             } elseif (TraceStamp::LINK === $strategy) {
@@ -240,7 +245,12 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
         $span = $builder->startSpan();
         $this->customization?->apply($span, $envelope, $spanName);
-        $open = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
+        $context = MainSpan::contextFor($span);
+        if (null !== $this->baggage) {
+            // A flush can combine deliveries from different tenants.
+            $context = SdkBaggage::fromContext($isBatchFlush ? Context::getRoot() : ($extracted ?? Context::getRoot()))->storeInContext($context);
+        }
+        $open = OpenSpan::activate($this, $span, $context);
 
         $outer = $this->processing;
         $outerSettled = $this->settledInBatch;
@@ -250,7 +260,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
         try {
             if (ScheduledRun::isForwarded($envelope)) {
-                $envelope = self::withTraceContext($envelope);
+                $envelope = $this->withTraceContext($envelope);
             }
             $envelope = $stack->next()->handle($isBatchFlush ? $envelope : $this->watchBatchOutcome($envelope, $open), $stack);
             $isDeferred = !$isBatchFlush && null !== $envelope->last(NoAutoAckStamp::class);
@@ -307,15 +317,19 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         });
     }
 
-    private static function withTraceContext(Envelope $envelope): Envelope
+    private function withTraceContext(Envelope $envelope): Envelope
     {
         $stamp = $envelope->last(TraceContextStamp::class);
         if (null !== $stamp && [] !== $stamp->getHeaders()) {
+            if (null !== $this->baggage && $stamp->getHeaders() !== ($filtered = $this->baggage->filterHeaders($stamp->getHeaders()))) {
+                return $envelope->withoutAll(TraceContextStamp::class)->with(new TraceContextStamp($filtered, $stamp->getSentAt()));
+            }
+
             return $envelope;
         }
 
         $carrier = [];
-        Globals::propagator()->inject($carrier);
+        Globals::propagator()->inject($carrier, null, $this->baggage?->filtered(Context::getCurrent()));
         $headers = array_filter((array) $carrier, static fn (mixed $value, mixed $key): bool => \is_string($key) && \is_string($value), \ARRAY_FILTER_USE_BOTH);
 
         if ([] === $headers) {

@@ -8,6 +8,8 @@ use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
+use Traceway\OpenTelemetryBundle\Ai\OperationPattern;
+use Traceway\OpenTelemetryBundle\Baggage;
 
 final class Configuration implements ConfigurationInterface
 {
@@ -249,6 +251,23 @@ final class Configuration implements ConfigurationInterface
                 ->append($this->namesNode('span_processors', 'Ids of your own OpenTelemetry\\SDK\\Trace\\SpanProcessorInterface services, run in this order before spans are exported.'))
                 ->integerNode('max_spans_per_trace')->min(0)->defaultValue(0)->end()
                 ->append($this->namesNode('sampling_voters', 'Service IDs of root sampling voters, in priority order.'))
+                ->arrayNode('baggage')
+                    ->info('Limit W3C baggage to selected non-sensitive values. Sending baggage over HTTP also requires traces.http_client.propagate_to.')
+                    ->canBeEnabled()
+                    ->children()
+                        ->arrayNode('allowed_keys')
+                            ->info('Allowed keys in priority order. An empty list drops all baggage.')
+                            ->scalarPrototype()
+                                ->validate()->ifTrue(static fn (mixed $value): bool => !Baggage::validKey($value))->thenInvalid('Baggage keys must start with a letter and contain up to 64 letters, digits, dots, hyphens or underscores.')->end()
+                            ->end()
+                            ->validate()->ifTrue(static fn (array $values): bool => \count($values) > 64)->thenInvalid('Configure at most 64 baggage keys.')->end()
+                            ->defaultValue([])
+                        ->end()
+                        ->integerNode('max_entries')->min(1)->max(64)->defaultValue(16)->end()
+                        ->integerNode('max_value_bytes')->min(1)->max(8192)->defaultValue(256)->end()
+                        ->integerNode('max_bytes')->min(1)->max(8192)->defaultValue(2048)->end()
+                    ->end()
+                ->end()
                 ->scalarNode('sampler')
                     ->info('Id of your own OpenTelemetry\\SDK\\Trace\\SamplerInterface service, instead of the one OTEL_TRACES_SAMPLER names.')
                     ->defaultNull()
@@ -306,7 +325,7 @@ final class Configuration implements ConfigurationInterface
                         ->end()
                         ->append($this->namesNode('captured_request_headers', 'Request headers to record on CLIENT spans as http.request.header.<name>. Credentials (Authorization, Cookie…) are recorded as "REDACTED".'))
                         ->append($this->namesNode('captured_response_headers', 'Response headers to record on CLIENT spans as http.response.header.<name>.'))
-                        ->append($this->namesNode('propagate_to', 'Hosts that receive the trace context (traceparent, tracestate, baggage); a leading dot includes subdomains, as in ".example.com". Empty means every host, third parties included.'))
+                        ->append($this->namesNode('propagate_to', 'Hosts that receive trace headers. A leading dot includes subdomains, as in ".example.com". Empty allows all hosts for trace headers. Managed baggage requires an explicit host.'))
                         ->booleanNode('psr18')
                             ->info('Decorate PSR-18 client services whose class implements only Psr\\Http\\Client\\ClientInterface (and ResetInterface). Clients with more interfaces are left alone, since the decorator would hide them: Symfony\'s Psr18Client and php-http adapters wrap a transport traced already, and Guzzle is covered by the guzzle option.')
                             ->defaultTrue()
@@ -338,6 +357,25 @@ final class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                 ->end()
+                ->arrayNode('api_platform')
+                    ->info('Enrich request spans with API Platform operation and resource metadata.')
+                    ->canBeEnabled()
+                ->end()
+                ->arrayNode('workflow')
+                    ->info('Add completed Symfony workflow transitions to the current span.')
+                    ->canBeEnabled()
+                ->end()
+                ->arrayNode('security')
+                    ->info('Record login outcomes, logout and impersonation events without user or token data.')
+                    ->canBeEnabled()
+                ->end()
+                ->arrayNode('redis')
+                    ->info('Trace Redis commands under the current span without collecting keys or values.')
+                    ->canBeEnabled()
+                    ->children()
+                        ->append($this->namesNode('clients', 'Service IDs to instrument. An empty list includes all supported Redis clients.'))
+                    ->end()
+                ->end()
                 ->arrayNode('rate_limiter')
                     ->info('Trace rate limiter decisions or storage operations under an active span without recording limiter keys.')
                     ->canBeEnabled()
@@ -355,6 +393,16 @@ final class Configuration implements ConfigurationInterface
                     ->canBeDisabled()
                     ->children()
                         ->append($this->namesNode('connections', 'DoctrineBundle connection names to instrument. An empty list includes all connections.'))
+                        ->arrayNode('diagnostics')
+                            ->info('Count repeated and slow statements on the main span without exporting SQL text.')
+                            ->canBeEnabled()
+                            ->children()
+                                ->integerNode('repeat_threshold')->min(2)->defaultValue(5)->end()
+                                ->integerNode('slow_query_ms')->min(1)->defaultValue(100)->end()
+                                ->integerNode('max_patterns')->min(1)->max(1024)->defaultValue(64)->end()
+                                ->integerNode('max_events')->min(0)->max(128)->defaultValue(16)->end()
+                            ->end()
+                        ->end()
                         ->enumNode('record_statements')
                             ->info('Record SQL as db.query.text on spans. Off by default per DB semconv (raw query()/exec() SQL may contain literals). "sanitized" replaces string and number literals with "?" and drops comments; true records the SQL as it was sent.')
                             ->values([false, true, 'sanitized'])
@@ -431,9 +479,12 @@ final class Configuration implements ConfigurationInterface
                             ->info('Record prompts, answers, tool arguments and tool results. Free text can contain personal data.')
                             ->defaultFalse()
                         ->end()
-                        ->append($this->namesNode('excluded_routes', 'Route names for which AI content must stay private, including during diagnostics.'))
-                        ->append($this->namesNode('excluded_commands', 'Console commands for which AI content must stay private.'))
-                        ->append($this->namesNode('excluded_messages', 'Messenger message classes or interfaces for which AI content must stay private.'))
+                        ->append($this->operationPatterns('included_routes', 'Route names eligible for AI content capture.'))
+                        ->append($this->operationPatterns('included_commands', 'Command names eligible for AI content capture.'))
+                        ->append($this->operationPatterns('included_messages', 'Message classes or interfaces eligible for AI content capture.'))
+                        ->append($this->operationPatterns('excluded_routes', 'Route names for which AI content must stay private, including during diagnostics.'))
+                        ->append($this->operationPatterns('excluded_commands', 'Console commands for which AI content must stay private.'))
+                        ->append($this->operationPatterns('excluded_messages', 'Messenger message classes or interfaces for which AI content must stay private.'))
                         ->arrayNode('excluded_content')
                             ->info('Skip these AI fields even when diagnostic capture is authorized.')
                             ->enumPrototype()->values(['system_instructions', 'input_messages', 'output_messages', 'tool_arguments', 'tool_results', 'reasoning'])->end()
@@ -494,6 +545,17 @@ final class Configuration implements ConfigurationInterface
                 ->arrayNode('flush')
                     ->info('Export accumulated measurements from the application lifecycle: kernel and console termination, and every iteration of a Messenger worker loop. Required in worker runtimes (FrankenPHP, RoadRunner, Swoole), where the SDK shutdown hook that normally exports metrics is only reached when the worker is recycled. Costs nothing under PHP-FPM: the first flush in a process is skipped, leaving the export to the shutdown hook exactly as before.')
                     ->canBeDisabled()
+                    // Symfony 6.4 rejects an explicit null even though it is the default of this float node.
+                    ->beforeNormalization()
+                        ->ifArray()
+                        ->then(static function (array $flush): array {
+                            if (null === ($flush['interval'] ?? null)) {
+                                unset($flush['interval']);
+                            }
+
+                            return $flush;
+                        })
+                    ->end()
                     ->children()
                         ->floatNode('interval')
                             ->info('Minimum seconds between exports. Every export ships the whole cumulative state, so a shorter interval multiplies volume without carrying more information; skipping one loses nothing, since the next export carries the totals. 0 exports on every hook. Left unset it follows OTEL_METRIC_EXPORT_INTERVAL, or the SDK\'s default for it — the cadence a periodic reader would have used.')
@@ -733,6 +795,22 @@ final class Configuration implements ConfigurationInterface
                 ->end()
             ->end()
         ;
+
+        return $node;
+    }
+
+    private function operationPatterns(string $name, string $info): ArrayNodeDefinition
+    {
+        $node = $this->namesNode($name, $info.' Use * for a wildcard. Exclusions always take precedence.');
+        $node->validate()->ifTrue(static function (array $patterns): bool {
+            foreach ($patterns as $pattern) {
+                if (!OperationPattern::valid($pattern)) {
+                    return true;
+                }
+            }
+
+            return false;
+        })->thenInvalid('Use exact names or * wildcards, up to 255 bytes. Whitespace, **, ?, [ and ] are invalid.')->end();
 
         return $node;
     }

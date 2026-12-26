@@ -10,6 +10,20 @@ use Traceway\OpenTelemetryBundle\Doctrine\Middleware\SqlSummary;
 
 final class SqlSummaryTest extends TestCase
 {
+    public function testSummaryCacheDoesNotKeepQueryTextAcrossRequests(): void
+    {
+        $sql = "SELECT * FROM users WHERE email = 'private@example.org' /* private comment */";
+        $summary = SqlSummary::of($sql, 'mysql');
+        self::assertSame($summary, SqlSummary::of($sql, 'mysql'));
+        self::assertNotSame($summary, SqlSummary::of($sql, 'postgresql'));
+        $cache = (new \ReflectionClass(SqlSummary::class))->getStaticPropertyValue('cache');
+        self::assertStringNotContainsString('private@example.org', serialize($cache));
+        self::assertStringNotContainsString('private comment', serialize($cache));
+
+        $large = $sql.str_repeat(' ', 8192);
+        self::assertNotSame(SqlSummary::of($large, 'mysql'), SqlSummary::of($large, 'mysql'));
+    }
+
     #[DataProvider('extractProvider')]
     public function testExtract(string $sql, string $expected): void
     {

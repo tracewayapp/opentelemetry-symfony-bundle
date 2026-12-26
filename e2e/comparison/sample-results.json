@@ -1,0 +1,95 @@
+{
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": "1.2.1",
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 4,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 24.07,
+            "samples_us_per_request": [
+                40.54,
+                24.72,
+                23.01,
+                23.41
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 61.11,
+            "samples_us_per_request": [
+                78.36,
+                60.59,
+                56.8,
+                61.63
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 20000,
+            "spans_per_request": [
+                "GET \/items\/{id}"
+            ]
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 70.78,
+            "samples_us_per_request": [
+                78.49,
+                67.89,
+                64.29,
+                73.68
+            ],
+            "retained_bytes_deltas": [
+                40,
+                40,
+                40,
+                40
+            ],
+            "measured_spans": 40000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "sf.controller.main"
+            ]
+        },
+        "official": {
+            "version": "1.7.3",
+            "median_us_per_request": 54.88,
+            "samples_us_per_request": [
+                57.2,
+                55.75,
+                52.06,
+                54.01
+            ],
+            "retained_bytes_deltas": [
+                320,
+                320,
+                320,
+                320
+            ],
+            "measured_spans": 20000,
+            "spans_per_request": [
+                "GET item"
+            ]
+        }
+    }
+}

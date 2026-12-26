@@ -20,7 +20,7 @@ final class Redaction
         'x-goog-credential', 'awsaccesskeyid', 'signature', 'access_token', 'refresh_token', 'id_token',
         'token', 'api-key', 'api_key', 'apikey', 'key', 'auth', 'password', 'secret', 'client_secret',
         'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token',
-        'x-traceway-diagnostics', 'x-profile-token',
+        'x-traceway-diagnostics', 'x-profile-token', 'baggage',
     ];
 
     /** @var array<string, true> */

@@ -860,8 +860,10 @@ final class OpenTelemetrySubscriberTest extends TestCase
         self::assertNull(Context::storage()->scope());
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
     public function testFailingStreamMarksTheRequest(): void
     {
+        self::assertFalse(headers_sent());
         $response = new StreamedResponse(static fn () => throw new \RuntimeException('db gone'));
 
         try {
@@ -873,8 +875,35 @@ final class OpenTelemetrySubscriberTest extends TestCase
 
         OpenSpan::closeAll();
         $span = $this->exporter->getSpans()[0];
+        self::assertSame(500, $span->getAttributes()->get('http.response.status_code'));
+        self::assertSame(200, $response->getStatusCode(), 'Instrumentation never changes the application response.');
         self::assertSame(StatusCode::STATUS_ERROR, $span->getStatus()->getCode());
         self::assertSame(\RuntimeException::class, $span->getAttributes()->get('error.type'));
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function testStreamFailureRespectsTheExceptionThresholdWhenTheKernelReportsItAgain(): void
+    {
+        self::assertFalse(headers_sent());
+        $this->subscriber = new OpenTelemetrySubscriber(recordExceptionMinStatus: 500);
+        $request = Request::create('/export');
+        $failure = new \Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException('private');
+        try {
+            $this->serve($request, new StreamedResponse(static fn () => throw $failure));
+            self::fail('The application must receive its original exception.');
+        } catch (\Throwable $error) {
+            self::assertSame($failure, $error);
+        }
+        $this->subscriber->onException(new ExceptionEvent($this->createStub(HttpKernelInterface::class), $request, HttpKernelInterface::MAIN_REQUEST, $failure));
+        $ref = \WeakReference::create($failure);
+        unset($failure, $error);
+        gc_collect_cycles();
+        self::assertNull($ref->get());
+        $this->subscriber->reset();
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame(403, $span->getAttributes()->get('http.response.status_code'));
+        self::assertSame(StatusCode::STATUS_UNSET, $span->getStatus()->getCode());
+        self::assertCount(0, $span->getEvents());
     }
 
     public function testRequestCutShortIsExportedAtShutdown(): void

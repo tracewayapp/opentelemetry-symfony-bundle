@@ -39,7 +39,7 @@ final class Tracing implements TracingInterface, ResetInterface
         array $attributes = [],
         int $kind = SpanKind::KIND_INTERNAL,
     ): mixed {
-        if (!$this->isEnabled()) {
+        if (FiberContext::isUnbound() || !$this->isEnabled()) {
             return $callback();
         }
 

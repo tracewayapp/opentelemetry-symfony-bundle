@@ -22,10 +22,11 @@ final class TraceableDriver extends AbstractDriverMiddleware
         int $minDurationMs = 0,
         bool $propagateContext = false,
         int $maxStatementLength = 0,
+        ?QueryDiagnostics $diagnostics = null,
     ) {
         parent::__construct($driver);
 
-        $this->options = new DbTracingOptions($tracerName, $recordStatements, $sanitizeStatements, $onlyWithParent, $spanBudget, $minDurationMs, $propagateContext, $maxStatementLength);
+        $this->options = new DbTracingOptions($tracerName, $recordStatements, $sanitizeStatements, $onlyWithParent, $spanBudget, $minDurationMs, $propagateContext, $maxStatementLength, $diagnostics);
     }
 
     public function connect(array $params): Connection

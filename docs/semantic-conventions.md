@@ -78,8 +78,11 @@ recognized transports. The fallback values are `symfony_messenger`,
 | Console | Use the Symfony command name, such as `app:import`, on an `INTERNAL` span. | Distinguish commands that share the same PHP executable. |
 
 In a mixed-version deployment, `legacy_messaging_system: true` temporarily
-adds the deprecated `messaging.system` attribute. The default conformance
-check expects only the current key.
+adds the deprecated `messaging.system` attribute. It also restores the
+`messaging.operation.type` label on message counters and processing
+duration. Use `messaging.operation.name` in queries across all
+[messaging metrics](metrics.md#messenger). The client duration
+histogram retains both operation labels by default.
 
 ## Logs and Exceptions
 
@@ -132,6 +135,9 @@ convention.
 | `traceway.rate_limiter.*` | Token count and decision on [named limiters](integrations.md#rate-limiter) |
 | `traceway.notifier.recipient_count` | Number of recipients passed to [Notifier](integrations.md#notifier) |
 | `traceway.db.*`, `traceway.spans_dropped` | Query totals, diagnostic detail and limits |
+| `traceway.api_platform.*` | Resolved API operation and resource metadata |
+| `traceway.workflow.*` | Workflow and transition names on completed transitions |
+| `traceway.security.*` | Authentication and impersonation event names |
 | `traceway.distributed_trace_id` | Application-supplied distributed trace identifier |
 
 ## Known Limitations

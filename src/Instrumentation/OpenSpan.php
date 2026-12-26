@@ -44,8 +44,8 @@ final class OpenSpan
     /** What the span fails with unless its owner is called back and decides otherwise. */
     public ?\Throwable $failure = null;
 
-    /** Already on the span, however often it is reported. */
-    public ?\Throwable $recordedFailure = null;
+    /** @var \WeakReference<\Throwable>|null Remember a handled stream failure without keeping its stack alive. */
+    public ?\WeakReference $recordedFailure = null;
 
     private ?ScopeInterface $scope = null;
     private ?ContextInterface $context = null;

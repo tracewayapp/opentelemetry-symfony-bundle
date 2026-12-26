@@ -7,7 +7,9 @@ services:
       - ../../src:/repo/src:ro
       - ../../config:/repo/config:ro
       - ../../templates:/repo/templates:ro
-      - ../conformance:/repo/e2e/conformance:ro
+      # Leave the parent writable so Docker can create the var mount on a fresh checkout.
+      - ../conformance/src:/repo/e2e/conformance/src:ro
+      - ../conformance/vendor:/repo/e2e/conformance/vendor:ro
       - ./:/repo/e2e/worker:ro
     tmpfs:
       - /repo/e2e/conformance/var

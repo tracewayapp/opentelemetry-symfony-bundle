@@ -136,6 +136,8 @@ final class OpenSpanTest extends TestCase
     {
         yield 'exit' => ['exit(3);', 'Unset', ''];
         yield 'out of memory' => ['ini_set("memory_limit", "32M"); $a = []; while (true) { $a[] = str_repeat("x", 1 << 20); }', 'Error', 'E_ERROR'];
+        // Small allocations leave too little room to autoload the recovery code at shutdown.
+        yield 'out of memory in small allocations' => ['ini_set("memory_limit", "32M"); $a = []; while (true) { $a[] = str_repeat("x", 1024); }', 'Error', 'E_ERROR'];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('abruptEnds')]

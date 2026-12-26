@@ -228,6 +228,8 @@ final class OpenSpan
     private static function registerShutdown(): void
     {
         if (!self::$shutdownRegistered) {
+            // Autoload now. After memory exhaustion even loading the helper can trigger a second fatal error.
+            class_exists(MemoryLimit::class);
             self::$shutdownRegistered = true;
             register_shutdown_function(self::closeAll(...));
         }

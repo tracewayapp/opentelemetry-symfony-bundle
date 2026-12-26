@@ -22,12 +22,15 @@ class TraceableTagAwareCachePool extends TraceableCachePool implements TagAwareC
         string $poolName,
         bool $onlyWithParent = false,
         int $minDurationMs = 0,
+        bool $psr6 = false,
+        bool $redactKeys = false,
+        bool $missesAreSpans = false,
     ) {
         if (!$pool instanceof TagAwareCacheInterface) {
             throw new \LogicException(\sprintf('Pool "%s" does not implement TagAwareCacheInterface.', $poolName));
         }
 
-        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs);
+        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs, $psr6, $redactKeys, $missesAreSpans);
         $this->tagAwarePool = $pool;
     }
 
@@ -41,7 +44,7 @@ class TraceableTagAwareCachePool extends TraceableCachePool implements TagAwareC
 
         return $this->traced(
             'cache.invalidate_tags',
-            ['cache.tags' => array_values(array_map('strval', $tags))],
+            $this->redactKeys ? ['cache.tags' => ['REDACTED']] : ['cache.tags' => array_values(array_map('strval', $tags))],
             static fn (): bool => $pool->invalidateTags($tags),
         );
     }

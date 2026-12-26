@@ -19,6 +19,7 @@ use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
@@ -54,6 +55,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         private readonly string $tracerName = 'opentelemetry-symfony',
         array $excludedCommands = [],
         private readonly bool $recordArguments = false,
+        private readonly ?SpanCustomization $customization = null,
     ) {
         $this->excludedCommands = array_values($excludedCommands);
         $this->commandSpans = new \SplObjectStorage();
@@ -119,6 +121,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         }
 
         $span = $builder->startSpan();
+        $this->customization?->apply($span, $event, $commandName);
 
         // A worker is no unit of work itself: what it handles gets main spans of its own.
         $context = \in_array($commandName, self::LONG_RUNNING_COMMANDS, true)

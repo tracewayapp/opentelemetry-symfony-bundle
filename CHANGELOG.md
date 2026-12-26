@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Changes planned for **4.3.0** are described in the [upgrade guide and verification results](docs/4.3.md).
+
 ### Upgrade notes
 
-No code or configuration has to change, but several fixes change what reaches your backend. Check dashboards and alerts built on these:
+Review dashboards, alerts and data retention before upgrading.
+
+- **Messaging dashboards should use `messaging.system.name`.** Set `legacy_messaging_system: true` to temporarily emit both attribute names. Messenger now identifies supported brokers when transport stamps are present.
+- **Cache keys and tags are redacted by default.** Set `traces.cache.redact_keys: false` only for pools with safe identifiers.
+- **More URL credentials are redacted.** Query names such as `token`, `password`, `access_token` and `api_key` are matched case-insensitively, including PHP array syntax.
 
 - **Statements on several tables have new names.** `SELECT shop`, the operation and the database, was the name of every JOIN; it is now `SELECT product category`, the operations and tables in order, as the semantic conventions define `db.query.summary`. It is the span name and an attribute of `db.client.operation.duration`, so both get new values. Statements on one table keep their name.
 - **`db.response.status_code` is the vendor's error number** on MySQL, MariaDB, SQLite, SQL Server, Oracle and Db2: `1062` where it was `23000`. PostgreSQL keeps SQLSTATE.
@@ -30,9 +36,15 @@ No code or configuration has to change, but several fixes change what reaches yo
 
 ### Added
 
+- **Request diagnostics and profiling** with a rate-limited secret header, bounded sanitized SQL events, optional cache, kernel and AI detail, and optional Excimer wall or CPU profiles linked to traces in Pyroscope.
+- **Instrumentation controls** for per-request span limits, health counters, root sampling voters and Symfony services that enrich or name spans.
+- **Messenger metadata** for RabbitMQ, Redis, SQS and Doctrine, elapsed time since dispatch, optional consumer ID and RabbitMQ routing keys.
+- **Optional PSR-6 tracing** and a switch to keep fast misses when a cache duration threshold is set.
+- **FrankenPHP worker tests, exporter benchmarks and a local Grafana demo** in [the end-to-end harness](e2e/README.md).
+
 - **Kernel tracing** (`traces.kernel`, default off) — the request span is split into the steps of the HTTP kernel: an INTERNAL span per `kernel.request`, `kernel.controller`, `kernel.controller_arguments`, `kernel.view`, `kernel.response` and `kernel.exception`, with a `kernel.event` attribute, and one for the controller, named after it (`ArticleController::show`) with `code.function.name`. The controller span is active while the controller runs, so its queries and HTTP calls are grouped under it. `kernel.request`'s span is created when the event ends, since the request span is started by one of its listeners; spans its listeners open stay under the request span. A step an exception escaped from is failed only when the request is, so a 404 from the router, a 403 from the firewall or an exception turned into a 409 leaves it unset; the exception itself is recorded once, on the request span. The bundle decorates `event_dispatcher` inside the profiler's decorator, so the profiler keeps seeing every listener. With it enabled, `traceway.db.spans_dropped` lands on the span active when statements are skipped, usually the controller span rather than the request span. On Symfony 8.2, the decorator forwards the shutdown-only `kernel.reset` call (`shutdown()`) to the dispatcher it wraps, so the compiled dispatcher still releases its listeners on kernel shutdown. See [Kernel tracing](docs/configuration.md#kernel-tracing).
 - **Traces are exported once the response is sent** (`traces.flush`, default on), and when a Messenger worker runs out of messages; logs follow the same rule in workers. The SDK's batch processor has no timer in PHP: in FrankenPHP, RoadRunner and Swoole it exported from a span of a later request, whose user waited for it, and an idle consumer kept its last spans until the next message.
-- **Symfony AI** (`traces.ai`, on when `symfony/ai-bundle` 1.0 is installed) — a CLIENT span per model call with model, token usage, finish reason and, for streamed answers, the time to the first chunk; INTERNAL spans for agents and the tools they call. In the GenAI conventions 0.1.0. Prompts and answers are recorded only with `record_content: true`. `metrics.ai` adds token counts and durations. See [Symfony AI](docs/configuration.md#symfony-ai).
+- **Symfony AI** (`traces.ai`, on when `symfony/ai-bundle` 1.0 is installed) — a CLIENT span per model call with model, token usage, finish reason and, for streamed answers, the time to the first chunk; INTERNAL spans for agents and the tools they call. In the GenAI conventions 0.1.0. Prompts and answers require explicit consent through `traces.ai.record_content` or authorized diagnostics with `capture_ai_content`. `metrics.ai` adds token counts and durations. See [Symfony AI](docs/configuration.md#symfony-ai).
 - **Links to the trace** — the web profiler shows the trace of each request, with a link when `traces.trace_url` is set, and Twig gets `trace_id()`, `trace_url()` and `trace_meta()`.
 - **What statements and cache reads add up to**, on the request, command or message span: `traceway.db.query.count`, `traceway.db.query.duration`, `traceway.cache.hits` and `traceway.cache.misses`. `traces.doctrine.min_duration_ms` and `traces.cache.min_duration_ms` keep the fast ones from getting a span of their own.
 - **`traces.span_processors` and `traces.sampler`** put your own services into the SDK.
@@ -50,7 +62,7 @@ No code or configuration has to change, but several fixes change what reaches yo
 
 ### Changed
 
-- **Semantic conventions 1.46.0** (was 1.38.0). `messaging.system.name`, the new name of `messaging.system`, is emitted next to it.
+- **Semantic conventions 1.46.0** (was 1.38.0). Messaging uses `messaging.system.name` by default.
 - **SQL is parsed once per statement**, by a tokenizer that takes about 13 µs for a 60-column `SELECT` (was about 50 µs) and 20 µs for a 10,000-item `IN` list (was about 2 ms).
 - **Less work when nothing is recorded.** A page with 30 queries, 50 templates and 20 cache reads costs 0.14 ms in a request the sampler left out (was 0.51 ms), and 0.09 ms with the SDK disabled (was 0.19 ms).
 - `monolog/monolog` below 3.0 is declared as a conflict: it already failed with a fatal error.
@@ -66,6 +78,7 @@ No code or configuration has to change, but several fixes change what reaches yo
 
 ### Fixed
 
+- HTTP spans keep user agents, captured header values and `traceway.distributed_trace_id` as OTLP strings even when a header contains invalid UTF-8. The original HTTP headers stay unchanged.
 - **`OTEL_PHP_AUTOLOAD_ENABLED=true` in `.env` starts the SDK.** That is where the README and the Flex recipe put it, but the SDK looks for it before Symfony reads `.env`, so no telemetry left the application, and `sdk.autoload_enabled: true` did not help.
 - **`HttpClient::stream()` no longer hides transport errors from the application.** A loop that did not inspect the chunks got no exception for a failed request. Idle timeouts while streaming are no longer recorded as failures.
 - **Streamed responses stay in the trace.** The callback of a `StreamedResponse` runs inside the request span, so its queries and HTTP calls are children of it; they each started a trace of their own, or were dropped.

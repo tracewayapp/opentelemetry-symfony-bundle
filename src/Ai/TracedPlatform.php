@@ -11,6 +11,7 @@ use Symfony\AI\Platform\PlatformInterface;
 use Symfony\AI\Platform\Result\DeferredResult;
 use Symfony\AI\Platform\Result\ResultInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 
@@ -44,19 +45,20 @@ final class TracedPlatform implements PlatformInterface, ResetInterface
             GenAi::REQUEST_MODEL => GenAi::modelName($model),
         ];
 
+        $content = $this->content ?? Capture::current()?->ai;
         $open = null;
         if ($isTraced) {
             $span = $this->getTracer()->spanBuilder($attributes[GenAi::OPERATION].' '.$attributes[GenAi::REQUEST_MODEL])
                 ->setSpanKind(SpanKind::KIND_CLIENT)
                 ->setAttributes($attributes + GenAi::requestAttributes($options))
                 ->startSpan();
-            if (null !== $this->content && $span->isRecording() && 'embeddings' !== $attributes[GenAi::OPERATION]) {
-                $span->setAttributes($this->content->input($input));
+            if (null !== $content && $span->isRecording() && 'embeddings' !== $attributes[GenAi::OPERATION]) {
+                $span->setAttributes($content->input($input));
             }
             $open = OpenSpan::activate($this, $span);
         }
 
-        $inference = new Inference($open?->span, $this->metrics, $this->content, $attributes);
+        $inference = new Inference($open?->span, $this->metrics, $content, $attributes);
 
         try {
             $result = $this->platform->invoke($model, $input, $options);

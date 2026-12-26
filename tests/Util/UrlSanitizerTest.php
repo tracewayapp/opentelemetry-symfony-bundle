@@ -89,11 +89,19 @@ final class UrlSanitizerTest extends TestCase
         );
     }
 
-    public function testCaseSensitiveParamMatching(): void
+    public function testCaseInsensitiveParamMatching(): void
     {
         self::assertSame(
-            'SIG=abc&page=2',
+            'SIG=REDACTED&page=2',
             UrlSanitizer::sanitizeQuery('SIG=abc&page=2'),
+        );
+    }
+
+    public function testSecretsInExceptionUrlsAreMasked(): void
+    {
+        self::assertSame(
+            'Failed https://example.org/?Api_Key=REDACTED&%74oken=REDACTED&secret[]=REDACTED&access_token=REDACTED&password=REDACTED&client_secret=REDACTED&page=1',
+            UrlSanitizer::sanitizeText('Failed https://example.org/?Api_Key=a&%74oken=b&secret[]=c&access_token=d&password=e&client_secret=f&page=1'),
         );
     }
 

@@ -16,12 +16,14 @@ use Symfony\Component\Messenger\Middleware\StackMiddleware;
 use Symfony\Component\Messenger\Stamp\ConsumedByWorkerStamp;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Messenger\Stamp\RedispatchStamp;
+use Symfony\Component\Messenger\Transport\Serialization\StampHeaderMapperInterface;
 use Symfony\Component\Process\Messenger\RunProcessMessage;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Scheduler\Generator\MessageContext;
 use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
+use Traceway\OpenTelemetryBundle\Messenger\TraceContextHeaderMapper;
 use Traceway\OpenTelemetryBundle\Messenger\TraceContextStamp;
 use Traceway\OpenTelemetryBundle\Messenger\TraceStamp;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
@@ -33,6 +35,24 @@ final class OpenTelemetryMiddlewareTest extends TestCase
     protected function setUp(): void
     {
         $this->setUpOTel();
+    }
+
+    public function testInteropHeadersKeepTimestampSeparateFromW3cContext(): void
+    {
+        if (!interface_exists(StampHeaderMapperInterface::class)) {
+            self::markTestSkipped('InteropSerializer requires Symfony 8.2');
+        }
+
+        $mapper = new TraceContextHeaderMapper();
+        $headers = ['traceparent' => '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01'];
+        $envelope = new Envelope(new \stdClass(), [new TraceContextStamp($headers, 1234.5)]);
+        $mapped = $mapper->toHeaders($envelope);
+        self::assertSame($headers + ['traceway-sent-at' => '1234.5'], $mapped);
+        $stamp = $mapper->toStamps($mapped)[0];
+        self::assertSame($headers, $stamp->getHeaders());
+        self::assertSame(1234.5, $stamp->getSentAt());
+        self::assertNull($mapper->toStamps($headers)[0]->getSentAt());
+        self::assertSame([], $mapper->toStamps(['traceway-sent-at' => '123']));
     }
 
     protected function tearDown(): void
@@ -55,7 +75,7 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         self::assertSame(StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
 
         $attributes = $spans[0]->getAttributes()->toArray();
-        self::assertSame('symfony_messenger', $attributes['messaging.system']);
+        self::assertSame('symfony_messenger', $attributes['messaging.system.name']);
         self::assertSame('send', $attributes['messaging.operation.type']);
         self::assertSame(\stdClass::class, $attributes['messaging.message.class']);
     }
@@ -148,7 +168,7 @@ final class OpenTelemetryMiddlewareTest extends TestCase
         $spans = $this->exporter->getSpans();
         $attributes = $spans[0]->getAttributes()->toArray();
 
-        self::assertSame('symfony_messenger', $attributes['messaging.system']);
+        self::assertSame('symfony_messenger', $attributes['messaging.system.name']);
         self::assertSame('process', $attributes['messaging.operation.type']);
         self::assertSame(\stdClass::class, $attributes['messaging.message.class']);
         self::assertSame('async', $attributes['messaging.destination.name']);

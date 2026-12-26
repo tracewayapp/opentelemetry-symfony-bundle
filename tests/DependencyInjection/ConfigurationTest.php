@@ -21,9 +21,35 @@ final class ConfigurationTest extends TestCase
         $this->configuration = new Configuration();
     }
 
+    public function testDiagnosticsRequireAnExplicitToken(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->process([['diagnostics' => true]]);
+    }
+
+    public function testDiagnosticsRejectShortTokens(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->process([['diagnostics' => ['token' => 'short']]]);
+    }
+
+    public function testProfilerRequiresAnEndpoint(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->process([['profiling' => true]]);
+    }
+
     public function testDefaults(): void
     {
         $config = $this->process([]);
+
+        self::assertFalse($config['diagnostics']['enabled']);
+        self::assertFalse($config['profiling']['enabled']);
+        self::assertFalse($config['legacy_messaging_system']);
+        self::assertFalse($config['traces']['cache']['psr6']);
+        self::assertTrue($config['traces']['cache']['redact_keys']);
+        self::assertSame(0, $config['traces']['max_spans_per_trace']);
+        self::assertFalse($config['metrics']['health']);
 
         // traces
         self::assertTrue($config['traces']['enabled']);

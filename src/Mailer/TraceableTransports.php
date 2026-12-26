@@ -12,6 +12,7 @@ use Symfony\Component\Mime\RawMessage;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Messenger\MessagingAttributes;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
@@ -35,6 +36,7 @@ final class TraceableTransports implements TransportInterface, ResetInterface
     public function __construct(
         private readonly TransportInterface $decorated,
         private readonly string $tracerName = 'opentelemetry-symfony',
+        private readonly MessagingAttributes $messaging = new MessagingAttributes(),
     ) {
     }
 
@@ -50,8 +52,7 @@ final class TraceableTransports implements TransportInterface, ResetInterface
         $builder = $this->getTracer()
             ->spanBuilder($spanName)
             ->setSpanKind(SpanKind::KIND_CLIENT)
-            ->setAttribute('messaging.system', 'symfony_mailer')
-            ->setAttribute('messaging.system.name', 'symfony_mailer')
+            ->setAttributes($this->messaging->system('symfony_mailer'))
             ->setAttribute('messaging.operation.name', 'send')
             ->setAttribute('messaging.operation.type', 'send');
 

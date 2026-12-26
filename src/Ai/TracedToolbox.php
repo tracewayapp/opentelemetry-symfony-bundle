@@ -10,6 +10,7 @@ use Symfony\AI\Agent\Toolbox\ToolboxInterface;
 use Symfony\AI\Agent\Toolbox\ToolResult;
 use Symfony\AI\Platform\Result\ToolCall;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -60,6 +61,7 @@ final class TracedToolbox implements ToolboxInterface, ResetInterface
 
     private function traced(ToolCall $toolCall): ToolResult
     {
+        $content = $this->content ?? Capture::current()?->ai;
         $start = hrtime(true);
         $dimensions = [GenAi::OPERATION => 'execute_tool', GenAi::TOOL => $toolCall->getName(), GenAi::AGENT => $this->agentName];
 
@@ -69,15 +71,15 @@ final class TracedToolbox implements ToolboxInterface, ResetInterface
             ->setAttribute('gen_ai.tool.type', 'function')
             ->setAttribute('gen_ai.tool.call.id', $toolCall->getId())
             ->startSpan();
-        if (null !== $this->content && $span->isRecording()) {
-            $span->setAttribute('gen_ai.tool.call.arguments', $this->content->value($toolCall->getArguments()));
+        if (null !== $content && $span->isRecording()) {
+            $span->setAttribute('gen_ai.tool.call.arguments', $content->value($toolCall->getArguments()));
         }
         $open = OpenSpan::activate($this, $span);
 
         try {
             $result = $this->toolbox->execute($toolCall);
-            if (null !== $this->content && $span->isRecording()) {
-                $span->setAttribute('gen_ai.tool.call.result', $this->content->value($result->getResult()));
+            if (null !== $content && $span->isRecording()) {
+                $span->setAttribute('gen_ai.tool.call.result', $content->value($result->getResult()));
             }
 
             return $result;

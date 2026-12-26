@@ -19,7 +19,14 @@ final class TraceContextStamp implements StampInterface
      */
     public function __construct(
         private readonly array $headers,
+        private readonly ?float $sentAt = null,
     ) {
+    }
+
+    public function getSentAt(): ?float
+    {
+        // Older serialized messages have no timestamp.
+        return $this->sentAt ?? null;
     }
 
     /**

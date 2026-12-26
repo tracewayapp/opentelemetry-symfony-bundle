@@ -38,7 +38,7 @@ use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
  *     - messaging.client.sent.messages         (Counter,  {message})  [Development]
  *
  * Attributes:
- *   - messaging.system                  (required) -> "symfony_messenger"
+ *   - messaging.system.name            (required) -> broker or "symfony_messenger"
  *   - messaging.operation.name          (required) -> "process" | "send"
  *   - messaging.operation.type          (trace-correlation) -> "process" | "send"
  *   - messaging.destination.name        (conditional)
@@ -70,6 +70,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
     public function __construct(
         private readonly string $meterName = 'opentelemetry-symfony',
         array $excludedQueues = [],
+        private readonly MessagingAttributes $messaging = new MessagingAttributes(),
     ) {
         $this->excludedQueues = array_values($excludedQueues);
     }
@@ -105,15 +106,16 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         }
 
         $start = hrtime(true);
+        $system = $this->messaging->receiver($envelope);
         $recorded = false;
-        $record = function (?\Throwable $e) use ($destination, $start, &$recorded): void {
+        $record = function (?\Throwable $e) use ($system, $destination, $start, &$recorded): void {
             if ($recorded) {
                 return;
             }
             $recorded = true;
 
             try {
-                $this->record($destination, $start, $e);
+                $this->record($system, $destination, $start, $e);
             } catch (\Throwable) {
             }
         };
@@ -156,9 +158,9 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         }
     }
 
-    private function record(?string $destination, int|float $start, ?\Throwable $exception): void
+    private function record(string $system, ?string $destination, int|float $start, ?\Throwable $exception): void
     {
-        $attributes = $this->baseAttributes('process');
+        $attributes = $this->baseAttributes('process', $system);
         if (null !== $destination) {
             $attributes['messaging.destination.name'] = $destination;
         }
@@ -202,7 +204,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
                 continue;
             }
 
-            $attributes = $base;
+            $attributes = $this->messaging->system($this->messaging->sender($stamp)) + $base;
             $attributes['messaging.destination.name'] = $destination;
 
             $this->getDispatchSentCounter()->add(1, $attributes);
@@ -215,11 +217,9 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
      *
      * @return array<non-empty-string, string>
      */
-    private function baseAttributes(string $operation): array
+    private function baseAttributes(string $operation, string $system = 'symfony_messenger'): array
     {
-        return [
-            'messaging.system' => 'symfony_messenger',
-            'messaging.system.name' => 'symfony_messenger',
+        return $this->messaging->system($system) + [
             'messaging.operation.name' => $operation,
             'messaging.operation.type' => $operation,
         ];

@@ -24,6 +24,7 @@ use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
@@ -91,6 +92,7 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         private readonly EventDispatcherInterface $dispatcher,
         private readonly string $tracerName = 'opentelemetry-symfony',
         private readonly int $errorStatusThreshold = 500,
+        private readonly bool $onDemandOnly = false,
     ) {
         $this->controllers = new \WeakMap();
     }
@@ -130,7 +132,7 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
 
         $parent = Context::getCurrent();
         $parentSpan = Span::fromContext($parent);
-        if (!$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
+        if (($this->onDemandOnly && !Capture::current()?->kernel) || !$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
             return $this->dispatcher->dispatch($event, $eventName);
         }
 
@@ -197,7 +199,7 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
     {
         $parent = Context::getCurrent();
         $parentSpan = Span::fromContext($parent);
-        if (!$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
+        if (($this->onDemandOnly && !Capture::current()?->kernel) || !$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
             return;
         }
 

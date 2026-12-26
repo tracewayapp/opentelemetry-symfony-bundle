@@ -11,8 +11,11 @@ final class UrlSanitizer
 {
     private const REDACTED = 'REDACTED';
 
-    /** Semconv's default redaction list plus SigV2's AWSAccessKeyId/Signature (extra redaction is permitted). */
-    private const SENSITIVE_QUERY_PARAMS = ['X-Amz-Signature', 'X-Amz-Credential', 'X-Amz-Security-Token', 'sig', 'X-Goog-Signature', 'AWSAccessKeyId', 'Signature'];
+    private const SENSITIVE_QUERY_PARAMS = [
+        'x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'sig', 'x-goog-signature',
+        'x-goog-credential', 'awsaccesskeyid', 'signature', 'access_token', 'refresh_token', 'id_token',
+        'token', 'api-key', 'api_key', 'apikey', 'key', 'auth', 'password', 'secret', 'client_secret',
+    ];
 
     /** @var list<string> lower case; set once at boot from traces.redacted_query_parameters */
     private static array $additionalParams = [];
@@ -79,8 +82,10 @@ final class UrlSanitizer
             $eq = strpos($pair, '=');
             $key = false === $eq ? $pair : substr($pair, 0, $eq);
 
-            $name = rawurldecode($key);
-            if (\in_array($name, self::SENSITIVE_QUERY_PARAMS, true) || ([] !== self::$additionalParams && \in_array(strtolower($name), self::$additionalParams, true))) {
+            $name = strtolower(urldecode($key));
+            // PHP accepts both token=value and token[]=value.
+            $base = strstr($name, '[', true) ?: $name;
+            if (\in_array($base, self::SENSITIVE_QUERY_PARAMS, true) || \in_array($base, self::$additionalParams, true) || ($name !== $base && \in_array($name, self::$additionalParams, true))) {
                 $pairs[$i] = $key.'='.self::REDACTED;
                 $changed = true;
             }

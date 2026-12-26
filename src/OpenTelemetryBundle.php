@@ -19,6 +19,7 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewar
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
+use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Metrics\TemporalityResolver;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
@@ -92,6 +93,11 @@ final class OpenTelemetryBundle extends Bundle
 
         // Independent of sdk.enabled: the DebugScope cost applies to any app whose spans get activated.
         $this->disableDebugScopes($this->usePutEnv());
+        $meter = $this->container?->hasParameter('open_telemetry.health_meter') ? $this->container->getParameter('open_telemetry.health_meter') : null;
+        Health::configure(\is_string($meter) ? $meter : null);
+        if (\is_string($meter)) {
+            OutageAwareTransportFactory::register(\PHP_INT_MAX, 0, '');
+        }
         $this->bootSdkConfig();
         $this->autoloadSdkEnabledInDotenv();
         $this->applyMetricsTemporality($this->usePutEnv());

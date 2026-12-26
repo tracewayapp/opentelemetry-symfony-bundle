@@ -47,9 +47,23 @@ final class ConformanceKernel extends Kernel
             'messenger' => ['transports' => ['async' => 'in-memory://'], 'routing' => [Order::class => 'async']],
         ]);
         $container->extension('monolog', ['handlers' => ['none' => ['type' => 'null']]]);
+        $worker = 'worker' === $this->environment;
         $container->extension('open_telemetry', [
-            'traces' => ['kernel' => true, 'doctrine' => ['record_statements' => 'sanitized'], 'captured_request_headers' => ['X-Tenant']],
-            'metrics' => ['enabled' => true, 'messenger' => true, 'doctrine' => true, 'http_server' => true, 'http_client' => true, 'mailer' => true],
+            'diagnostics' => [
+                'enabled' => $worker,
+                'token' => $worker ? '%env(TRACEWAY_TEST_TOKEN)%' : '',
+                'max_statements' => 1,
+                'capture_cache' => true,
+                'capture_kernel_events' => true,
+            ],
+            'traces' => [
+                'kernel' => !$worker,
+                'max_spans_per_trace' => $worker ? 10 : 0,
+                'cache' => ['psr6' => $worker, 'min_duration_ms' => $worker ? 1000 : 0],
+                'doctrine' => ['record_statements' => $worker ? false : 'sanitized'],
+                'captured_request_headers' => ['X-Tenant', 'X-Traceway-Diagnostics'],
+            ],
+            'metrics' => ['enabled' => true, 'health' => $worker, 'messenger' => true, 'doctrine' => true, 'http_server' => true, 'http_client' => true, 'mailer' => true],
             'logs' => ['export' => ['enabled' => true, 'level' => 'error']],
         ]);
 
@@ -87,7 +101,11 @@ final class ConformanceKernel extends Kernel
 
     private function configureRoutes(RoutingConfigurator $routes): void
     {
-        $routes->add('checkout', '/checkout/{id}')->controller([ShopController::class, 'checkout']);
+        if ('worker' === $this->environment) {
+            $routes->add('items', '/items/{id}')->controller([ShopController::class, 'item']);
+        } else {
+            $routes->add('checkout', '/checkout/{id}')->controller([ShopController::class, 'checkout']);
+        }
         $routes->add('fail', '/fail')->controller([ShopController::class, 'fail']);
         $routes->add('stream', '/stream')->controller([ShopController::class, 'stream']);
     }

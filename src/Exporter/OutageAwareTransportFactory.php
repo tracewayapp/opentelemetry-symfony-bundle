@@ -47,6 +47,6 @@ final class OutageAwareTransportFactory implements TransportFactoryInterface
     ): TransportInterface {
         $transport = (new OtlpHttpTransportFactory())->create($endpoint, $contentType, $headers, $compression, $timeout, $retryDelay, min($maxRetries, self::$maxRetries), $cacert, $cert, $key);
 
-        return new OutageAwareTransport($transport, new OutageMarker($endpoint, self::$directory, self::$cooldown, sys_get_temp_dir() === self::$directory));
+        return new OutageAwareTransport($transport, 0 === self::$cooldown ? null : new OutageMarker($endpoint, self::$directory, self::$cooldown, sys_get_temp_dir() === self::$directory));
     }
 }

@@ -22,6 +22,7 @@ use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
@@ -59,6 +60,8 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         private readonly bool $rootSpans = false,
         private readonly bool $excludeScheduledMessages = false,
         private readonly array $excludedMessages = [],
+        private readonly MessagingAttributes $messaging = new MessagingAttributes(),
+        private readonly ?SpanCustomization $customization = null,
     ) {
     }
 
@@ -114,26 +117,32 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
             ->spanBuilder($spanName)
             ->setParent(null !== $dispatched ? $dispatched->context : Context::getCurrent())
             ->setSpanKind(SpanKind::KIND_PRODUCER)
-            ->setAttribute('messaging.system', 'symfony_messenger')
-            ->setAttribute('messaging.system.name', 'symfony_messenger')
+            ->setAttributes($this->messaging->system('symfony_messenger'))
+            ->setAttributes($this->messaging->details($envelope, false))
             ->setAttribute('messaging.operation.type', 'send')
             ->setAttribute('messaging.operation.name', 'send')
             ->setAttribute('messaging.message.class', $messageClass)
             ->startSpan();
 
+        $this->customization?->apply($span, $envelope, $spanName);
         $open = OpenSpan::activate($this, $span);
 
         try {
             $envelope = self::withTraceContext($envelope);
             $envelope = $stack->next()->handle($envelope, $stack);
 
-            $destinations = [];
+            $destinations = $systems = [];
             foreach ($envelope->all(SentStamp::class) as $sentStamp) {
                 /** @var SentStamp $sentStamp */
+                $systems[$this->messaging->sender($sentStamp)] = true;
                 $destination = $sentStamp->getSenderAlias() ?? $sentStamp->getSenderClass();
                 if ('' !== $destination) {
                     $destinations[$destination] = true;
                 }
+            }
+
+            if (1 === \count($systems)) {
+                $span->setAttributes($this->messaging->system(array_key_first($systems)));
             }
 
             // Per semconv, destination is only set when it applies to the whole operation.
@@ -199,8 +208,8 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         $builder = $tracer->spanBuilder($spanName)
             ->setParent($parentContext)
             ->setSpanKind(SpanKind::KIND_CONSUMER)
-            ->setAttribute('messaging.system', 'symfony_messenger')
-            ->setAttribute('messaging.system.name', 'symfony_messenger')
+            ->setAttributes($this->messaging->system($this->messaging->receiver($envelope)))
+            ->setAttributes($this->messaging->details($envelope, true))
             ->setAttribute('messaging.operation.type', 'process')
             ->setAttribute('messaging.operation.name', 'process')
             ->setAttribute('messaging.message.class', $messageClass);
@@ -228,6 +237,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         }
 
         $span = $builder->startSpan();
+        $this->customization?->apply($span, $envelope, $spanName);
         $open = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
 
         $outer = $this->processing;
@@ -299,7 +309,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         Globals::propagator()->inject($carrier);
         $headers = array_filter((array) $carrier, static fn (mixed $value, mixed $key): bool => \is_string($key) && \is_string($value), \ARRAY_FILTER_USE_BOTH);
 
-        return [] === $headers ? $envelope : $envelope->with(new TraceContextStamp($headers));
+        return [] === $headers ? $envelope : $envelope->with(new TraceContextStamp($headers, microtime(true)));
     }
 
     private function isConsuming(Envelope $envelope): bool

@@ -56,7 +56,7 @@ final class InstrumentedPsr18ClientTest extends TestCase
 
         $attrs = $spans[0]->getAttributes()->toArray();
         self::assertSame('POST', $attrs['http.request.method']);
-        self::assertSame('https://api.example.com/users?token=abc', $attrs['url.full']);
+        self::assertSame('https://api.example.com/users?token=REDACTED', $attrs['url.full']);
         self::assertSame('api.example.com', $attrs['server.address']);
         self::assertSame(443, $attrs['server.port']);
         self::assertSame('https', $attrs['url.scheme']);

@@ -2,9 +2,9 @@
 
 ## Conformance
 
-The bundle conforms to **semantic conventions 1.46.0**. Every tracer and meter reports `https://opentelemetry.io/schemas/1.46.0` as its instrumentation-scope schema URL, and `OpenTelemetryBundleTest` holds that value, so moving to a newer release is a deliberate step: bump the constant in `OpenTelemetryBundle`, re-run the audit below, update this line.
+The bundle targets **semantic conventions 1.46.0**. Every tracer and meter reports `https://opentelemetry.io/schemas/1.46.0` as its instrumentation-scope schema URL, and `OpenTelemetryBundleTest` holds that value, so moving to a newer release is a deliberate step: bump the constant in `OpenTelemetryBundle`, re-run the audit below, update this line.
 
-CI checks this with OpenTelemetry's own checker: [`e2e/conformance`](../e2e/README.md#conformance) makes the bundle emit everything it has, and [Weaver](https://github.com/open-telemetry/weaver) compares names, types, units, kinds and required attributes with the released conventions.
+CI checks this with OpenTelemetry's own checker: [`e2e/conformance`](../e2e/README.md#conformance) exercises the instrumentations listed in the [verification report](4.3.md), and [Weaver](https://github.com/open-telemetry/weaver) compares names, types, units, kinds and required attributes with the released conventions.
 
 Symfony AI follows the [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) 0.1.0, which have a repository and releases of their own and are not part of that check.
 
@@ -18,7 +18,7 @@ The bundle is audited against the [OTel semantic conventions](https://openteleme
 - **Log export follows the Logs Data Model.** SeverityNumber comes from OpenTelemetry's PSR-3 mapping (`notice` is INFO2, `critical` ERROR2, `alert` ERROR3, `emergency` FATAL), SeverityText is Monolog's original level name, ObservedTimestamp is set when the record is emitted, an exception in the context becomes the stable `exception.type`/`exception.message`/`exception.stacktrace`, introspection data becomes the stable `code.file.path`/`code.line.number`/`code.function.name`, each Monolog channel is its own instrumentation scope, and trace context comes from the active span.
 - **Client spans carry `url.full`, not `url.path`** — `url.path` belongs to the server span attribute set; on a CLIENT span it only repeated part of `url.full`.
 - **Server metrics omit `server.address`/`server.port`** — they are Opt-In in the spec because the Host header is client-controlled (cardinality-attack vector).
-- Messaging conventions are **Development status** upstream; the bundle tracks the current metric names. `messaging.system` was renamed to `messaging.system.name` in 1.45: both are emitted, so existing dashboards keep working.
+- Messaging conventions are **Development status** upstream; the bundle tracks the current metric names. The bundle emits `messaging.system.name` by default. Enable `legacy_messaging_system` during migration to also emit `messaging.system`. The [RabbitMQ routing key](https://opentelemetry.io/docs/specs/semconv/messaging/rabbitmq/) is opt-in because it can contain sensitive identifiers.
 - **Only the stable database attribute names are emitted.** The deprecated `db.system`, `db.statement`, `db.operation` and `db.name` were dual-emitted through 3.x as a migration aid and were removed in 4.0, which is the path the [db migration guide](https://opentelemetry.io/docs/specs/semconv/non-normative/db-migration/) prescribes once the conventions are stable.
 
 ## Deliberate deviations
@@ -33,7 +33,7 @@ Chosen so task-oriented backends group telemetry usefully; all are spec-permitte
 | `db.query.text` | sanitize, don't collect by default | **off by default**; `traces.doctrine.record_statements: sanitized` masks literals, `true` records verbatim (prepared statements are placeholder-safe) | opt-in is spec-sanctioned (MAY) |
 | `db.operation.name`, `db.collection.name` | don't extract them from `db.query.text` | taken from the parsed statement, like `db.query.summary` | without them, metrics and searches could only group by the summary |
 | Exceptions | log-based events, opt-in for existing instrumentations | span events | still the prescribed default; the PHP SDK has no support for the alternative |
-| `messaging.system` | well-known broker list | `symfony_messenger` / `symfony_mailer` / `symfony_scheduler` | custom values are explicitly allowed |
+| `messaging.system.name` | well-known broker list | `rabbitmq` / `aws.sqs` / `redis` / `doctrine` / `symfony_messenger` / `symfony_mailer` / `symfony_scheduler` | custom values are explicitly allowed |
 
 Custom attributes (`console.command`, `kernel.event`, `cache.*`, `twig.*`, `scheduler.*`, `messaging.message.class`, `messenger.retry_count`, `traceway.distributed_trace_id`, `traceway.db.*`, `traceway.cache.*`) cover areas with no registered convention yet.
 

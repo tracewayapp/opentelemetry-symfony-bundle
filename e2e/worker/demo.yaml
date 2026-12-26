@@ -1,0 +1,9 @@
+services:
+  app:
+    depends_on: [grafana]
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://grafana:4318
+  grafana:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    ports:
+      - "127.0.0.1:28471:3000"

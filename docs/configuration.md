@@ -1,10 +1,36 @@
 # Configuration
 
+Read the [4.3 guide](4.3.md) for the upgrade switches, profiling requirements, diagnostics safeguards and custom span services.
+
 All options are optional — the bundle works out of the box with zero configuration. Create `config/packages/open_telemetry.yaml` to customize:
 
 ```yaml
 open_telemetry:
+    legacy_messaging_system: false            # also emit the deprecated messaging.system key during migration
+
+    diagnostics:                              # see the 4.3 guide for authorization and limits
+        enabled: false
+        token: ''                             # use '%env(TRACEWAY_DIAGNOSTICS_TOKEN)%' when enabled
+        max_per_minute: 5                     # per shared cache directory
+        max_statements: 0                     # up to 100 sanitized SQL events
+        capture_kernel_events: false
+        capture_cache: false
+        capture_ai_content: false             # sensitive, unredacted
+
+    profiling:
+        enabled: false
+        endpoint: ''                          # Pyroscope base URL, e.g. https://profiles.example.org
+        application: symfony
+        request_rate: 0.0                     # fraction of recording requests outside authorized diagnostics
+        clock: wall                           # wall or cpu
+        frequency: 50                         # Hz
+        max_depth: 128
+        max_samples: 1000
+        timeout_ms: 100
+
     traces:
+        max_spans_per_trace: 0                # local request, command or message, including the main span
+        sampling_voters: []                   # ordered service IDs for root spans
         enabled: true
         tracer_name: 'opentelemetry-symfony'
 
@@ -13,7 +39,7 @@ open_telemetry:
         record_user_id: false                 # true = user.id on the request span (requires symfony/security-bundle; often an e-mail address)
         captured_request_headers: []          # e.g. [X-Tenant]: recorded as http.request.header.x-tenant; credentials only as "REDACTED"
         captured_response_headers: []         # e.g. [X-Cache]: recorded as http.response.header.x-cache
-        redacted_query_parameters: []         # e.g. [token]: value becomes "REDACTED" in url.full and url.query, on top of signatures and credentials
+        redacted_query_parameters: []         # additional names, e.g. [invite_code], on top of built-in credentials
         trace_url: ~                          # e.g. 'https://traces.example.com/trace/{traceId}': see "Links to the trace" below
         span_processors: []                   # ids of your own SpanProcessorInterface services, see "Your own processors and sampler" below
         sampler: ~                            # id of your own SamplerInterface service, instead of OTEL_TRACES_SAMPLER
@@ -38,6 +64,8 @@ open_telemetry:
 
         messenger:
             enabled: true
+            consumer_id: ~                    # optional messaging.client.id on consume spans
+            record_routing_key: false         # RabbitMQ only, may contain customer data
             root_spans: false                 # true = standalone traces per consumed message
             all_buses: false                  # true = middleware on every bus, not only the default one
             excluded_messages: []             # message classes (FQCN) skipped on dispatch and consume; with doctrine.only_with_parent their handler's queries stay untraced too
@@ -61,6 +89,9 @@ open_telemetry:
 
         cache:
             enabled: true
+            psr6: false                       # add single-item and bulk reads, writes, deletes and commit
+            redact_keys: true                 # masks cache.key and cache.tags
+            misses_are_spans: false           # include fast single-item misses below min_duration_ms
             excluded_pools: []                # e.g. [cache.system, cache.validator, cache.serializer]
             only_with_parent: true            # false = also outside a request, command or message, incl. a worker polling its schedule
             min_duration_ms: 0                # e.g. 5 = only operations this slow, and failed ones, get a span; hits and misses are counted on the request span
@@ -86,6 +117,7 @@ open_telemetry:
 
     metrics:
         enabled: false
+        health: false                         # traceway.instrumentation.events by traceway.reason
         meter_name: 'opentelemetry-symfony'
         temporality: ~                        # auto | delta | cumulative | lowmemory; auto = delta under PHP-FPM, mod_php and other per-request runtimes. An explicit OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE wins
 
@@ -240,7 +272,7 @@ invoke_agent support
 └─ chat gpt-5
 ```
 
-A model call records provider, model, request options, token usage (cached and reasoning tokens apart) and finish reason. That includes streamed answers, whose span ends with the last chunk and carries the time to the first one. Platforms of the `cache` and `failover` kind are left out, since the platforms behind them are traced. Prompts and answers stay out of your backend unless you set `traces.ai.record_content: true`. `metrics.ai.enabled: true` adds the [token and duration metrics](metrics.md#symfony-ai).
+A model call records provider, model, request options, token usage (cached and reasoning tokens apart) and finish reason. That includes streamed answers, whose span ends with the last chunk and carries the time to the first one. Platforms of the `cache` and `failover` kind are left out, since the platforms behind them are traced. Prompts and answers require `traces.ai.record_content: true` or [authorized diagnostics](4.3.md#authorized-request-diagnostics) with `capture_ai_content: true`. `metrics.ai.enabled: true` adds the [token and duration metrics](metrics.md#symfony-ai).
 
 ## Links to the trace
 

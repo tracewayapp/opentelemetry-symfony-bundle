@@ -70,7 +70,7 @@ HTTP requests (with route templates), Console commands, outgoing HTTP through Sy
 
 ## Semantic Conventions
 
-Audited against the current [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/): every stable MUST/Required/Conditionally-Required rule is implemented, CI checks everything the bundle emits with OpenTelemetry's own [Weaver](https://github.com/open-telemetry/weaver), Recommended attributes are emitted wherever the data exists, and all deviations are deliberate and spec-permitted. See **[docs/semantic-conventions.md](docs/semantic-conventions.md)** for the conformance statement, deviations, and known limitations.
+Audited against the current [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/): every stable MUST/Required/Conditionally-Required rule is implemented, CI checks a representative set of emitted spans, metrics and logs with OpenTelemetry's own [Weaver](https://github.com/open-telemetry/weaver), Recommended attributes are emitted wherever the data exists, and all deviations are deliberate and spec-permitted. See **[docs/semantic-conventions.md](docs/semantic-conventions.md)** for the conformance statement, deviations, and known limitations.
 
 ## Configuration
 
@@ -127,6 +127,7 @@ Opt-in OpenTelemetry metrics — Messenger, Doctrine DBAL, HTTP server, HTTP cli
 
 | | |
 |---|---|
+| [4.3 upgrade guide and results](docs/4.3.md) | Diagnostics, profiling, sampling, privacy defaults and verification |
 | [Configuration](docs/configuration.md) | Full config reference and environment variables |
 | [Metrics](docs/metrics.md) | Instrument list, manual metrics, exemplars |
 | [AWS X-Ray](docs/aws-xray.md) | Native `propagator` / `id_generator` keys |

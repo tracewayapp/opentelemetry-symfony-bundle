@@ -38,6 +38,49 @@ final class TraceableCachePoolTest extends TestCase
         $this->tearDownOTel();
     }
 
+    public function testPsr6OperationsAreOptionalAndRedactKeys(): void
+    {
+        $inner = new ArrayAdapter();
+        $plain = new TraceableCachePool($inner, 'test', 'cache.app');
+        self::assertFalse($plain->hasItem('private'));
+        self::assertCount(0, $this->exporter->getSpans());
+
+        $pool = new TraceableCachePool($inner, 'test', 'cache.app', psr6: true, redactKeys: true);
+        $item = $pool->getItem('private');
+        self::assertFalse($item->isHit());
+        self::assertTrue($pool->save($item->set('value')));
+        self::assertTrue($pool->hasItem('private'));
+        $items = $pool->getItems(['private']);
+        $items = \is_array($items) ? $items : iterator_to_array($items);
+        self::assertSame('value', $items['private']->get());
+        self::assertTrue($pool->saveDeferred($item));
+        self::assertTrue($pool->commit());
+        self::assertTrue($pool->deleteItem('private'));
+        self::assertTrue($pool->deleteItems(['private']));
+
+        $spans = $this->exporter->getSpans();
+        self::assertSame([
+            'cache.get_item', 'cache.save', 'cache.has_item', 'cache.get_items',
+            'cache.save_deferred', 'cache.commit', 'cache.delete_item', 'cache.delete_items',
+        ], array_map(static fn ($span) => $span->getName(), $spans));
+        self::assertFalse($spans[0]->getAttributes()->get('cache.hit'));
+        self::assertTrue($spans[2]->getAttributes()->get('cache.hit'));
+        self::assertSame(1, $spans[3]->getAttributes()->get('cache.key.count'));
+        foreach ([0, 1, 2, 4, 6] as $index) {
+            self::assertSame('REDACTED', $spans[$index]->getAttributes()->get('cache.key'));
+        }
+    }
+
+    public function testFastMissCanBypassDurationThreshold(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app', minDurationMs: 10000, psr6: true, redactKeys: true, missesAreSpans: true);
+        self::assertFalse($pool->hasItem('secret'));
+        self::assertSame('value', $pool->get('secret', static fn () => 'value'));
+        self::assertTrue($pool->hasItem('secret'));
+        self::assertCount(2, $this->exporter->getSpans());
+        self::assertSame('REDACTED', $this->exporter->getSpans()[1]->getAttributes()->get('cache.key'));
+    }
+
     public function testGetCreatesSpanOnHit(): void
     {
         $inner = $this->createCachePool('cached-value', true);

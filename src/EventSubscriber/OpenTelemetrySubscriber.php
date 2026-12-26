@@ -34,6 +34,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Instrumentation\WhenFreed;
 use Traceway\OpenTelemetryBundle\Routing\RouteTemplateResolver;
@@ -80,6 +81,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         private readonly int $recordExceptionMinStatus = 0,
         private readonly array $capturedRequestHeaders = [],
         private readonly array $capturedResponseHeaders = [],
+        private readonly ?SpanCustomization $customization = null,
     ) {
         $this->excludedPaths = array_values($excludedPaths);
         $this->requestData = new \WeakMap();
@@ -152,7 +154,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $distributedTraceId = $request->headers->get('traceway-trace-id');
         if (null !== $distributedTraceId && '' !== $distributedTraceId) {
-            $span->setAttribute('traceway.distributed_trace_id', $distributedTraceId);
+            $span->setAttribute('traceway.distributed_trace_id', CapturedHeaders::text($distributedTraceId));
         }
 
         $context = $span->storeInContext($parentContext);
@@ -183,12 +185,14 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $request = $event->getRequest();
         $route = $this->routeTemplateResolver->resolve($request);
-        if (null === $route) {
-            return;
+        $name = HttpMethodResolver::spanNameMethod($request->getMethod());
+        if (null !== $route) {
+            $name .= ' '.$route;
+            $span->updateName($name);
+            $span->setAttribute(HttpAttributes::HTTP_ROUTE, $route);
         }
 
-        $span->updateName(\sprintf('%s %s', HttpMethodResolver::spanNameMethod($request->getMethod()), $route));
-        $span->setAttribute(HttpAttributes::HTTP_ROUTE, $route);
+        $this->customization?->apply($span, $request, $name);
     }
 
     public function onException(ExceptionEvent $event): void
@@ -427,6 +431,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     {
         $method = $request->getMethod();
         $normalizedMethod = HttpMethodResolver::normalize($method);
+        $userAgent = $request->headers->get('User-Agent');
 
         $attributes = [
             HttpAttributes::HTTP_REQUEST_METHOD => $normalizedMethod,
@@ -434,7 +439,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             UrlAttributes::URL_SCHEME => $request->getScheme(),
             ServerAttributes::SERVER_ADDRESS => $request->getHost(),
             ServerAttributes::SERVER_PORT => $request->getPort(),
-            UserAgentAttributes::USER_AGENT_ORIGINAL => $request->headers->get('User-Agent'),
+            UserAgentAttributes::USER_AGENT_ORIGINAL => null === $userAgent ? null : CapturedHeaders::text($userAgent),
             NetworkAttributes::NETWORK_PROTOCOL_VERSION => ProtocolVersion::fromServerProtocol($request->getProtocolVersion()),
         ];
 

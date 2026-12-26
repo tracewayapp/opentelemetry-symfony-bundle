@@ -32,6 +32,11 @@ final class MainSpan
         return $context->with(self::key(), $span);
     }
 
+    public static function fromContext(ContextInterface $context): ?SpanInterface
+    {
+        return $context->get(self::key());
+    }
+
     public static function current(): ?SpanInterface
     {
         return Context::getCurrent()->get(self::key());

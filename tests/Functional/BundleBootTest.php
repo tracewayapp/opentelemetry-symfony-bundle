@@ -33,6 +33,7 @@ use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistry;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistryInterface;
 use Traceway\OpenTelemetryBundle\Monolog\OtelLogHandler;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\SpanPolicy;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\TenantSpanProcessor;
 use Traceway\OpenTelemetryBundle\Tracing;
 use Traceway\OpenTelemetryBundle\TracingInterface;
@@ -653,6 +654,32 @@ final class BundleBootTest extends TestCase
             $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('any')->startSpan();
             self::assertInstanceOf(ReadableSpanInterface::class, $span);
             self::assertSame('acme', $span->getAttribute('app.tenant'));
+        } finally {
+            unset($_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'], $_SERVER['OTEL_TRACES_EXPORTER']);
+            Globals::reset();
+        }
+    }
+
+    public function testPolicyServicesAreResolvedByTheCompiledContainer(): void
+    {
+        $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';
+        $_SERVER['OTEL_TRACES_EXPORTER'] = 'none';
+        Globals::reset();
+        try {
+            $container = $this->boot([
+                'diagnostics' => ['token' => str_repeat('a', 32), 'capture_kernel_events' => true],
+                'profiling' => ['endpoint' => 'https://profiles.example.org'],
+                'traces' => ['sampling_voters' => [SpanPolicy::class], 'sampler' => AlwaysOnSampler::class, 'max_spans_per_trace' => 2],
+            ]);
+            $tracer = Globals::tracerProvider()->getTracer('test');
+            self::assertFalse($tracer->spanBuilder('ignored')->startSpan()->isRecording());
+            $span = $tracer->spanBuilder('sampled')->startSpan();
+            self::assertInstanceOf(ReadableSpanInterface::class, $span);
+            $services = $container->get('test.service_container');
+            $services->get('open_telemetry.customization')->apply($span, new \stdClass(), 'sampled');
+            self::assertSame('custom sampled', $span->getName());
+            self::assertSame('test', $span->getAttribute('app.policy'));
+            $span->end();
         } finally {
             unset($_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'], $_SERVER['OTEL_TRACES_EXPORTER']);
             Globals::reset();

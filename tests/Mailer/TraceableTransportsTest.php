@@ -49,7 +49,7 @@ final class TraceableTransportsTest extends TestCase
         self::assertSame(StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
 
         $attributes = $spans[0]->getAttributes()->toArray();
-        self::assertSame('symfony_mailer', $attributes['messaging.system']);
+        self::assertSame('symfony_mailer', $attributes['messaging.system.name']);
         self::assertSame('send', $attributes['messaging.operation.name']);
         self::assertSame('send', $attributes['messaging.operation.type']);
         self::assertSame('abc123@example.com', $attributes['messaging.message.id']);

@@ -17,6 +17,7 @@ use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Messenger\MessagingAttributes;
 use Traceway\OpenTelemetryBundle\Messenger\ScheduledRun;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
@@ -57,6 +58,7 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
 
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
+        private readonly MessagingAttributes $messaging = new MessagingAttributes(),
     ) {
         $this->spans = new \SplObjectStorage();
     }
@@ -124,8 +126,7 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
         $builder = $this->getTracer()
             ->spanBuilder(\sprintf('%s %s', $operation, ScheduledRun::taskName($message)))
             ->setSpanKind(SpanKind::KIND_CONSUMER)
-            ->setAttribute('messaging.system', 'symfony_scheduler')
-            ->setAttribute('messaging.system.name', 'symfony_scheduler')
+            ->setAttributes($this->messaging->system('symfony_scheduler'))
             ->setAttribute('messaging.operation.name', $operation)
             ->setAttribute('messaging.operation.type', 'process')
             ->setAttribute('messaging.message.id', $context->id)

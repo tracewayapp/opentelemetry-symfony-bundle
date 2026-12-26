@@ -49,7 +49,7 @@ final class TraceableMailerTest extends TestCase
         self::assertSame(StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
 
         $attributes = $spans[0]->getAttributes()->toArray();
-        self::assertSame('symfony_mailer', $attributes['messaging.system']);
+        self::assertSame('symfony_mailer', $attributes['messaging.system.name']);
         self::assertSame('create', $attributes['messaging.operation.name']);
         self::assertSame('create', $attributes['messaging.operation.type']);
         self::assertSame(1, $attributes['email.to.count']);

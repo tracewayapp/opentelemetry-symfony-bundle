@@ -12,11 +12,6 @@ const OWN_ATTRIBUTES = [
     'command', 'id', 'message',
 ];
 
-const DEPRECATED_ATTRIBUTES = [
-    // Emitted next to messaging.system.name, for backends that do not know the new name yet.
-    'messaging.system',
-];
-
 const EXPECTED_SPANS = [
     'GET /checkout/{id}', 'GET /fail', 'GET /stream', 'GET', 'POST', 'checkout', 'cache.get', 'cache.delete', 'cache.invalidate_tags',
     'INSERT users', 'SELECT users users', 'BEGIN shop', 'SELECT missing', 'twig.render page', 'twig.render part',
@@ -43,7 +38,6 @@ $visit = static function (mixed $node, array $path) use (&$visit, &$problems, &$
         $attribute = $advice['context']['attribute_key'] ?? null;
         $isExplained = match ($advice['id']) {
             'missing_attribute' => in_array($attribute, OWN_ATTRIBUTES, true) || 1 === preg_match('/^(?:traceway|scheduler)\./', (string) $attribute),
-            'deprecated' => in_array($attribute, DEPRECATED_ATTRIBUTES, true),
             default => false,
         };
         if ('violation' === $advice['level'] && !$isExplained) {

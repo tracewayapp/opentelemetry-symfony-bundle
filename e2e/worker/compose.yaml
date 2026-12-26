@@ -1,0 +1,34 @@
+services:
+  app:
+    image: dunglas/frankenphp:1-php8.5@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
+    working_dir: /repo/e2e/conformance
+    entrypoint: ["frankenphp", "run", "--config", "/repo/e2e/worker/Caddyfile"]
+    volumes:
+      - ../../src:/repo/src:ro
+      - ../../config:/repo/config:ro
+      - ../../templates:/repo/templates:ro
+      - ../conformance:/repo/e2e/conformance:ro
+      - ./:/repo/e2e/worker:ro
+    tmpfs:
+      - /repo/e2e/conformance/var
+    ports:
+      - "127.0.0.1:${WORKER_PORT:-28470}:8080"
+    environment:
+      OTEL_SERVICE_NAME: traceway-worker
+      OTEL_PHP_AUTOLOAD_ENABLED: "true"
+      OTEL_PHP_DETECTORS: env,host,os,process,service_instance
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_METRIC_EXPORT_INTERVAL: "200"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${PROTOCOL:-http/protobuf}
+      TRACEWAY_TEST_TOKEN: ${TRACEWAY_TEST_TOKEN:-}
+  collector:
+    profiles: [test]
+    user: "${COLLECTOR_USER:-10001:10001}"
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    command: ["--config=/etc/worker.yaml"]
+    volumes:
+      - ./collector.yaml:/etc/worker.yaml:ro
+      - ${WORKER_OUTPUT:-./output}:/output

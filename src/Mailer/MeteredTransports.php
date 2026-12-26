@@ -13,6 +13,7 @@ use Symfony\Component\Mime\Message;
 use Symfony\Component\Mime\RawMessage;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MeterAwareTrait;
+use Traceway\OpenTelemetryBundle\Messenger\MessagingAttributes;
 use Traceway\OpenTelemetryBundle\Metrics\DurationBoundaries;
 use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
 
@@ -35,7 +36,7 @@ use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
  *   - messaging.client.sent.messages       (Counter,   {message}) [Development]
  *
  * Attributes:
- *   - messaging.system           -> "symfony_mailer"
+ *   - messaging.system.name           -> "symfony_mailer"
  *   - messaging.operation.name   -> "send"
  *   - messaging.operation.type   -> "send"
  *   - messaging.destination.name (conditional) -> X-Transport header value
@@ -50,6 +51,7 @@ final class MeteredTransports implements TransportInterface, ResetInterface
     public function __construct(
         private readonly TransportInterface $decorated,
         private readonly string $meterName = 'opentelemetry-symfony',
+        private readonly MessagingAttributes $messaging = new MessagingAttributes(),
     ) {
     }
 
@@ -118,9 +120,7 @@ final class MeteredTransports implements TransportInterface, ResetInterface
      */
     private function baseAttributes(): array
     {
-        return [
-            'messaging.system' => 'symfony_mailer',
-            'messaging.system.name' => 'symfony_mailer',
+        return $this->messaging->system('symfony_mailer') + [
             'messaging.operation.name' => 'send',
             'messaging.operation.type' => 'send',
         ];

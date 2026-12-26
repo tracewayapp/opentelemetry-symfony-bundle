@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 
 use OpenTelemetry\API\Trace\Span;
+use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 
 /** @internal */
 final class DbSpanBudget
@@ -51,6 +52,7 @@ final class DbSpanBudget
             return true;
         }
 
+        Health::record('db.limit');
         ++$this->dropped;
         $parent->setAttribute(self::DROPPED_ATTRIBUTE, $this->dropped);
 

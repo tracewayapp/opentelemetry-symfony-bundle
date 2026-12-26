@@ -19,12 +19,15 @@ final class TraceableNamespacedCachePool extends TraceableCachePool implements N
         string $poolName,
         bool $onlyWithParent = false,
         int $minDurationMs = 0,
+        bool $psr6 = false,
+        bool $redactKeys = false,
+        bool $missesAreSpans = false,
     ) {
         if (!$pool instanceof NamespacedPoolInterface) {
             throw new \LogicException(\sprintf('Pool "%s" does not implement NamespacedPoolInterface.', $poolName));
         }
 
-        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs);
+        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs, $psr6, $redactKeys, $missesAreSpans);
     }
 
     public function withSubNamespace(string $namespace): static

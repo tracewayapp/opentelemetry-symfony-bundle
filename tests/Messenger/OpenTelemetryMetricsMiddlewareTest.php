@@ -50,7 +50,7 @@ final class OpenTelemetryMetricsMiddlewareTest extends TestCase
         self::assertSame(1, $points[0]->value);
 
         $attr = $points[0]->attributes->toArray();
-        self::assertSame('symfony_messenger', $attr['messaging.system']);
+        self::assertSame('symfony_messenger', $attr['messaging.system.name']);
         self::assertSame('process', $attr['messaging.operation.name']);
         self::assertSame('process', $attr['messaging.operation.type']);
         self::assertSame('async', $attr['messaging.destination.name']);

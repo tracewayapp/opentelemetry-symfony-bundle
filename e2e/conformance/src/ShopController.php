@@ -34,6 +34,17 @@ final class ShopController
     ) {
     }
 
+    public function item(string $id): Response
+    {
+        $this->database->fetchOne("SELECT 'private-literal'");
+        $this->database->fetchOne('SELECT 1');
+        $this->cache->get('private-cache-key', static fn (): int => 1);
+        $this->twig->render('page');
+        $this->bus->dispatch(new Order());
+
+        return new Response($id, headers: ['Content-Type' => 'text/plain']);
+    }
+
     public function checkout(): Response
     {
         $this->tracing->trace('checkout', static fn (): bool => true);

@@ -15,7 +15,13 @@ final class CapturedHeaders
     public const RESPONSE = 'http.response.header.';
 
     /** Recorded as present, never with their value. */
-    private const CREDENTIALS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token'];
+    private const CREDENTIALS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-traceway-diagnostics', 'x-profile-token'];
+
+    /** The OTLP exporter encodes non-UTF-8 strings as bytes, but HTTP attributes require strings. */
+    public static function text(string $value): string
+    {
+        return mb_check_encoding($value, 'UTF-8') ? $value : mb_scrub($value, 'UTF-8');
+    }
 
     /**
      * @param self::REQUEST|self::RESPONSE   $prefix
@@ -31,7 +37,7 @@ final class CapturedHeaders
             $name = strtolower($name);
             $captured = $values($name);
             if ([] !== $captured) {
-                $attributes[$prefix.$name] = \in_array($name, self::CREDENTIALS, true) ? ['REDACTED'] : $captured;
+                $attributes[$prefix.$name] = \in_array($name, self::CREDENTIALS, true) ? ['REDACTED'] : array_map(self::text(...), $captured);
             }
         }
 

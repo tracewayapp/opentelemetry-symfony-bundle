@@ -7,7 +7,9 @@ namespace Traceway\OpenTelemetryBundle\Exporter;
 use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
+use OpenTelemetry\SDK\Common\Future\ErrorFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 
 /**
  * Drops exports for a while after one failed to reach the collector, so an outage costs one request a timeout and not all of them.
@@ -26,7 +28,7 @@ final class OutageAwareTransport implements TransportInterface
     /** @param TransportInterface<CONTENT_TYPE> $transport */
     public function __construct(
         private readonly TransportInterface $transport,
-        private readonly OutageMarker $marker,
+        private readonly ?OutageMarker $marker,
     ) {
     }
 
@@ -39,19 +41,22 @@ final class OutageAwareTransport implements TransportInterface
     public function send(string $payload, ?CancellationInterface $cancellation = null): FutureInterface
     {
         // Null is how a transport reports an empty reply, so exporters neither fail nor log for each dropped batch.
-        if ($this->marker->isActive()) {
+        if ($this->marker?->isActive()) {
+            Health::record('export.suppressed');
+
             return new CompletedFuture(null);
         }
 
-        /** @var FutureInterface<string|null> $future */
-        $future = $this->transport->send($payload, $cancellation);
-
         try {
+            $future = $this->transport->send($payload, $cancellation);
             $future->await();
-            $this->marker->clear();
+            $this->marker?->clear();
         } catch (\Throwable $e) {
+            Health::record('export.failure');
             // A wrong token or path fails the next export too, so only a refusal of this one payload counts as the collector being up.
-            \in_array($e->getCode(), self::PAYLOAD_REFUSED, true) ? $this->marker->clear() : $this->marker->activate();
+            \in_array($e->getCode(), self::PAYLOAD_REFUSED, true) ? $this->marker?->clear() : $this->marker?->activate();
+
+            return $future ?? new ErrorFuture($e);
         }
 
         return $future;

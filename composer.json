@@ -33,6 +33,8 @@
         "open-telemetry/contrib-aws": "Required for native AWS X-Ray support (open_telemetry.traces.propagator: xray and open_telemetry.traces.id_generator: xray)",
         "open-telemetry/exporter-otlp": "Required to export traces via OTLP (the most common protocol for OpenTelemetry backends)",
         "php-http/guzzle7-adapter": "HTTP transport for the OTLP exporter (or use any PSR-18 client)",
+        "ext-excimer": "Optional request sampling profiler for Pyroscope",
+        "ext-curl": "Required to upload optional Pyroscope profiles",
         "ext-protobuf": "About 30 times faster OTLP serialization for every protocol, http/json included (then prefer OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf)",
         "ext-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc)",
         "open-telemetry/transport-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc); also requires ext-grpc",
@@ -94,8 +96,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "4.2.x-dev",
-            "dev-master": "4.2.x-dev"
+            "dev-main": "4.3.x-dev",
+            "dev-master": "4.3.x-dev"
         }
     },
     "scripts": {

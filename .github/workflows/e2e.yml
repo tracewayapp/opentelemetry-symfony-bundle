@@ -29,6 +29,9 @@ jobs:
       - name: Run E2E scenario
         run: bash e2e/run.sh
 
+      - name: Benchmark the OTLP span exporter
+        run: php e2e/worker/benchmark.php
+
       - name: Collectors that fail and a broken SDK configuration
         run: bash e2e/failures.sh
 
@@ -50,3 +53,19 @@ jobs:
 
       - name: Check all telemetry with Weaver
         run: bash e2e/conformance/run.sh
+
+  worker:
+    name: FrankenPHP worker and exporter benchmark (${{ matrix.protocol }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        protocol: [http/json, http/protobuf]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+      - run: bash e2e/worker/run.sh
+        env:
+          PROTOCOL: ${{ matrix.protocol }}

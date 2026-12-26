@@ -15,7 +15,13 @@ final class TraceContextHeaderMapper implements StampHeaderMapperInterface
 {
     public function toHeaders(Envelope $envelope): array
     {
-        return $envelope->last(TraceContextStamp::class)?->getHeaders() ?? [];
+        $stamp = $envelope->last(TraceContextStamp::class);
+        $headers = $stamp?->getHeaders() ?? [];
+        if (null !== $sent = $stamp?->getSentAt()) {
+            $headers['traceway-sent-at'] = (string) $sent;
+        }
+
+        return $headers;
     }
 
     public function toStamps(array $headers): array
@@ -28,6 +34,8 @@ final class TraceContextHeaderMapper implements StampHeaderMapperInterface
             }
         }
 
-        return [] === $context ? [] : [new TraceContextStamp($context)];
+        $sent = $headers['traceway-sent-at'] ?? null;
+
+        return [] === $context ? [] : [new TraceContextStamp($context, is_numeric($sent) ? (float) $sent : null)];
     }
 }

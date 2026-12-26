@@ -18,6 +18,7 @@ use Symfony\Component\Cache\PruneableInterface;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -28,8 +29,7 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 /**
  * Decorates a Symfony cache pool to create INTERNAL spans for cache operations.
  *
- * Traces get(), delete(), and clear(). Other PSR-6 methods are
- * delegated without tracing to keep span volume manageable.
+ * PSR-6 instrumentation is opt-in. Bulk reads preserve lazy iteration.
  *
  * Implements AdapterInterface so Symfony's profiler TraceableAdapter
  * can safely wrap this decorator in dev mode.
@@ -46,6 +46,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         protected readonly string $poolName,
         private readonly bool $onlyWithParent = false,
         private readonly int $minDurationMs = 0,
+        private readonly bool $psr6 = false,
+        protected readonly bool $redactKeys = false,
+        private readonly bool $missesAreSpans = false,
     ) {
         $this->pool = $pool;
     }
@@ -71,14 +74,10 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         };
         $pool = $this->pool;
 
-        return $this->traced('cache.get', ['cache.key' => $key], static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
+        return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
             return $pool->get($key, $wrappedCallback, $beta, $metadata);
         }, static function () use (&$hit): array {
-            if (null !== $totals = MainSpanTotals::current()) {
-                $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
-            }
-
-            return ['cache.hit' => $hit];
+            return self::hit($hit);
         });
     }
 
@@ -94,12 +93,30 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
         $pool = $this->pool;
 
-        return $this->traced('cache.delete', ['cache.key' => $key], static fn (): bool => $pool->delete($key));
+        return $this->traced('cache.delete', $this->keyAttributes($key), static fn (): bool => $pool->delete($key));
+    }
+
+    /** @return array{'cache.hit': bool} */
+    private static function hit(bool $hit): array
+    {
+        if (null !== $totals = MainSpanTotals::current()) {
+            $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
+        }
+
+        return ['cache.hit' => $hit];
+    }
+
+    /** @return array{'cache.key': string} */
+    private function keyAttributes(mixed $key): array
+    {
+        return ['cache.key' => $this->redactKeys || !\is_string($key) ? 'REDACTED' : $key];
     }
 
     public function getItem(mixed $key): CacheItem
     {
-        $item = $this->pool->getItem($key);
+        $item = $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.get_item', $this->keyAttributes($key), fn () => $this->pool->getItem($key), static fn (CacheItemInterface $item): array => self::hit($item->isHit()))
+            : $this->pool->getItem($key);
 
         // AdapterInterface::getItem() must return CacheItem; only Symfony adapters can be decorated.
         return $item instanceof CacheItem ? $item : throw new \LogicException(\sprintf('Pool "%s" (%s) returned %s; decorated pools must be Symfony cache adapters producing %s.', $this->poolName, $this->pool::class, get_debug_type($item), CacheItem::class));
@@ -111,12 +128,16 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     public function getItems(array $keys = []): iterable
     {
         /** @var iterable<string, CacheItem> */
-        return $this->pool->getItems($keys);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.get_items', ['cache.key.count' => \count($keys)], fn () => $this->pool->getItems($keys))
+            : $this->pool->getItems($keys);
     }
 
     public function hasItem(mixed $key): bool
     {
-        return $this->pool->hasItem($key);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.has_item', $this->keyAttributes($key), fn () => $this->pool->hasItem($key), self::hit(...))
+            : $this->pool->hasItem($key);
     }
 
     public function clear(string $prefix = ''): bool
@@ -136,27 +157,37 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     public function deleteItem(string $key): bool
     {
-        return $this->pool->deleteItem($key);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.delete_item', $this->keyAttributes($key), fn () => $this->pool->deleteItem($key))
+            : $this->pool->deleteItem($key);
     }
 
     public function deleteItems(array $keys): bool
     {
-        return $this->pool->deleteItems($keys);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.delete_items', ['cache.key.count' => \count($keys)], fn () => $this->pool->deleteItems($keys))
+            : $this->pool->deleteItems($keys);
     }
 
     public function save(CacheItemInterface $item): bool
     {
-        return $this->pool->save($item);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.save', $this->keyAttributes($item->getKey()), fn () => $this->pool->save($item))
+            : $this->pool->save($item);
     }
 
     public function saveDeferred(CacheItemInterface $item): bool
     {
-        return $this->pool->saveDeferred($item);
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.save_deferred', $this->keyAttributes($item->getKey()), fn () => $this->pool->saveDeferred($item))
+            : $this->pool->saveDeferred($item);
     }
 
     public function commit(): bool
     {
-        return $this->pool->commit();
+        return $this->psr6 && $this->isEnabled()
+            ? $this->traced('cache.commit', [], fn () => $this->pool->commit())
+            : $this->pool->commit();
     }
 
     public function prune(): bool
@@ -177,17 +208,17 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     /**
      * @template T
      *
-     * @param non-empty-string                                                  $spanName
-     * @param array<non-empty-string, mixed>                                    $attributes
-     * @param \Closure(): T                                                     $op
-     * @param (\Closure(): array<non-empty-string, bool|int|float|string>)|null $outcome    what is known once the operation succeeded
+     * @param non-empty-string                                                   $spanName
+     * @param array<non-empty-string, mixed>                                     $attributes
+     * @param \Closure(): T                                                      $op
+     * @param (\Closure(T): array<non-empty-string, bool|int|float|string>)|null $outcome    what is known once the operation succeeded
      *
      * @return T
      */
     protected function traced(string $spanName, array $attributes, \Closure $op, ?\Closure $outcome = null): mixed
     {
         // Without a minimum duration every operation gets a span, so it can be the parent of what a miss runs.
-        if (0 === $this->minDurationMs) {
+        if (0 === $this->minDurationMs || Capture::current()?->cache) {
             $span = $this->getTracer()
                 ->spanBuilder($spanName)
                 ->setSpanKind(SpanKind::KIND_INTERNAL)
@@ -199,7 +230,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             try {
                 $result = $op();
                 if (null !== $outcome) {
-                    $span->setAttributes($outcome());
+                    $span->setAttributes($outcome($result));
                 }
 
                 return $result;
@@ -217,7 +248,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
         try {
             $result = $op();
-            $attributes += null === $outcome ? [] : $outcome();
+            $attributes += null === $outcome ? [] : $outcome($result);
 
             return $result;
         } catch (\Throwable $e) {
@@ -226,7 +257,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             throw $e;
         } finally {
             $end = Clock::getDefault()->now();
-            if (null !== $failure || $end - $start >= $this->minDurationMs * 1_000_000) {
+            if (null !== $failure || ($this->missesAreSpans && false === ($attributes['cache.hit'] ?? null)) || $end - $start >= $this->minDurationMs * 1_000_000) {
                 $span = $this->getTracer()
                     ->spanBuilder($spanName)
                     ->setSpanKind(SpanKind::KIND_INTERNAL)

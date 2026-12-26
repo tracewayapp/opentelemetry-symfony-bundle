@@ -10,6 +10,7 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\Context\Context;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
@@ -111,6 +112,7 @@ final class StatementTracer
         } finally {
             $end = Clock::getDefault()->now();
             if (null !== $totals) {
+                Capture::current()?->statement($sql, $this->dbSystem, $end - $start);
                 ++$totals->queries;
                 $totals->queryNanoseconds += $end - $start;
             }

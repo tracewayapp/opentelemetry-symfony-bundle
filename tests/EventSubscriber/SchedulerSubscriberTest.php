@@ -54,7 +54,7 @@ final class SchedulerSubscriberTest extends TestCase
         self::assertSame(StatusCode::STATUS_UNSET, $spans[0]->getStatus()->getCode());
 
         $attributes = $spans[0]->getAttributes()->toArray();
-        self::assertSame('symfony_scheduler', $attributes['messaging.system']);
+        self::assertSame('symfony_scheduler', $attributes['messaging.system.name']);
         self::assertSame('process', $attributes['messaging.operation.name']);
         self::assertSame('process', $attributes['messaging.operation.type']);
         self::assertSame('msg-1', $attributes['messaging.message.id']);

@@ -1,0 +1,11 @@
+{
+    admin off
+    frankenphp {
+        worker /repo/e2e/worker/index.php 2
+    }
+}
+:8080 {
+    root * /repo/e2e/worker
+    rewrite * /index.php
+    php
+}

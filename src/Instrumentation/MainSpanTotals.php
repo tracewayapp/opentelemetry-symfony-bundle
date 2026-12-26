@@ -16,6 +16,8 @@ final class MainSpanTotals
     /** @var \WeakMap<SpanInterface, self>|null */
     private static ?\WeakMap $bySpan = null;
 
+    public int $spans = 1;
+    public int $dropped = 0;
     public int $queries = 0;
     public int $queryNanoseconds = 0;
     public int $cacheHits = 0;
@@ -29,6 +31,11 @@ final class MainSpanTotals
             return null;
         }
 
+        return self::forSpan($main);
+    }
+
+    public static function forSpan(SpanInterface $main): self
+    {
         self::$bySpan ??= new \WeakMap();
 
         return self::$bySpan[$main] ??= new self();
@@ -42,6 +49,9 @@ final class MainSpanTotals
             return;
         }
 
+        if ($totals->dropped > 0) {
+            $span->setAttribute('traceway.spans_dropped', $totals->dropped);
+        }
         if ($totals->queries > 0) {
             $span->setAttribute('traceway.db.query.count', $totals->queries);
             $span->setAttribute('traceway.db.query.duration', $totals->queryNanoseconds / 1_000_000_000);

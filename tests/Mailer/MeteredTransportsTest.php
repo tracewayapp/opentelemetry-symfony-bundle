@@ -51,7 +51,7 @@ final class MeteredTransportsTest extends TestCase
         self::assertSame(1, $counterPoints[0]->value);
 
         $attr = $counterPoints[0]->attributes->toArray();
-        self::assertSame('symfony_mailer', $attr['messaging.system']);
+        self::assertSame('symfony_mailer', $attr['messaging.system.name']);
         self::assertSame('send', $attr['messaging.operation.name']);
         self::assertSame('send', $attr['messaging.operation.type']);
         self::assertArrayNotHasKey('error.type', $attr);
@@ -214,7 +214,7 @@ final class MeteredTransportsTest extends TestCase
 
         $metricAttr = [...$metrics['messaging.client.sent.messages']->data->dataPoints][0]->attributes->toArray();
 
-        self::assertSame($spanAttr['messaging.system'], $metricAttr['messaging.system']);
+        self::assertSame($spanAttr['messaging.system.name'], $metricAttr['messaging.system.name']);
         self::assertSame($spanAttr['messaging.operation.name'], $metricAttr['messaging.operation.name']);
         self::assertSame($spanAttr['messaging.destination.name'], $metricAttr['messaging.destination.name']);
     }

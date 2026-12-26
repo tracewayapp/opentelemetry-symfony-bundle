@@ -96,6 +96,11 @@ final class CacheTracingPass implements CompilerPassInterface
             $decorator->setArgument('$poolName', $poolName);
             $decorator->setArgument('$onlyWithParent', $onlyWithParent);
             $decorator->setArgument('$minDurationMs', $minDurationMs);
+            foreach (['psr6' => '$psr6', 'redact_keys' => '$redactKeys', 'misses_are_spans' => '$missesAreSpans'] as $option => $argument) {
+                if ($container->hasParameter('open_telemetry.cache_'.$option)) {
+                    $decorator->setArgument($argument, $container->getParameter('open_telemetry.cache_'.$option));
+                }
+            }
             $decorator->setDecoratedService($id, $innerId, -32);
             // Symfony 8.2 closes connections when it resets a pool at shutdown, which this attribute asks it to announce.
             $decorator->addTag('kernel.reset', ['method' => 'reset', 'on_shutdown' => 'flag']);

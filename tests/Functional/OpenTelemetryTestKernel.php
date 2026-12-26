@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\HttpKernel\Kernel;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\SpanPolicy;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\TenantSpanProcessor;
 
 final class OpenTelemetryTestKernel extends Kernel
@@ -84,6 +85,9 @@ final class OpenTelemetryTestKernel extends Kernel
             $container->setDefinition(NoopMessengerMiddleware::class, new Definition(NoopMessengerMiddleware::class));
             $container->register(TenantSpanProcessor::class, TenantSpanProcessor::class);
             $container->register(AlwaysOnSampler::class, AlwaysOnSampler::class);
+            if (\in_array(SpanPolicy::class, $otelConfig['traces']['sampling_voters'] ?? [], true)) {
+                $container->register(SpanPolicy::class, SpanPolicy::class)->setAutoconfigured(true);
+            }
 
             if ([] !== $otelConfig) {
                 $container->loadFromExtension('open_telemetry', $otelConfig);

@@ -1,10 +1,11 @@
 """Exercise two persistent PHP workers and verify the Collector's actual exports."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+from random import Random
 from statistics import median, quantiles
 from threading import local
 from time import monotonic, sleep
@@ -14,6 +15,13 @@ TOKEN = os.environ["TRACEWAY_TEST_TOKEN"]
 COUNT = int(os.getenv("REQUESTS", "1000"))
 OUTPUT = Path(os.environ["WORKER_OUTPUT"]) / "telemetry.jsonl"
 KEEP_ALIVE = os.getenv("KEEP_ALIVE") == "1"
+RPS = int(os.getenv("TARGET_RPS", "0"))
+PERCENT = int(os.getenv("SAMPLED_PERCENT", "100"))
+if not 1 <= PERCENT <= 100 or RPS < 0 or COUNT < 100:
+    raise ValueError("Require 1..100 SAMPLED_PERCENT, nonnegative TARGET_RPS and at least 100 REQUESTS")
+# Select traces independently of the route, including both diagnostic requests.
+rng = Random(43)
+sampled = {i for i in range(1, COUNT + 1) if i <= 2 or rng.randrange(100) < PERCENT}
 client = local()
 connections = []
 
@@ -27,7 +35,8 @@ def fetch(i):
         if reuse:
             client.connection = connection
             connections.append(connection)
-    headers = {"traceparent": f"00-{i:032x}-1234567890abcdef-01"}
+    flag = "01" if i in sampled or i > COUNT else "00"
+    headers = {"traceparent": f"00-{i:032x}-1234567890abcdef-{flag}"}
     if i <= 2:
         headers["X-Traceway-Diagnostics"] = TOKEN if i == 1 else "unauthorized"
     path, expected = {0: ("/fail", 500), 1: ("/missing", 404), 2: ("/stream", 200)}.get(
@@ -43,7 +52,7 @@ def fetch(i):
             assert content == (b"x" if path == "/stream" else str(i).encode()), i
         return (response.headers["X-Test-Worker"], int(response.headers["X-Test-Number"]),
                 int(response.headers["X-Test-Heap"]), (monotonic() - start) * 1000,
-                int(response.headers["X-Test-Previous-Live"]))
+                int(response.headers["X-Test-Previous-Live"]), int(response.headers["X-Test-Rss-KiB"]))
     finally:
         if not reuse:
             connection.close()
@@ -59,13 +68,29 @@ else:
     raise RuntimeError("Worker did not become ready")
 
 workers = defaultdict(list)
+results = []
+pending = deque()
+started = monotonic()
 try:
     with ThreadPoolExecutor(max_workers=6) as clients:
-        results = list(clients.map(fetch, range(1, COUNT + 1)))
+        for i in range(1, COUNT + 1):
+            # Limit queued work when the server falls behind the requested rate.
+            if len(pending) >= 12:
+                results.append(pending.popleft().result())
+            if RPS:
+                delay = started + (i - 1) / RPS - monotonic()
+                if delay > 0:
+                    sleep(delay)
+            pending.append(clients.submit(fetch, i))
+        results.extend(future.result() for future in pending)
 finally:
     for connection in connections:
         connection.close()
-for worker, number, heap, elapsed, previous_live in results:
+duration = monotonic() - started
+print(f"Elapsed {duration:.2f} s, achieved {COUNT / duration:.1f} req/s, sampled {len(sampled)}/{COUNT}")
+if RPS:
+    assert COUNT / duration >= 0.95 * RPS, "Throughput below 95% of target"
+for worker, number, heap, elapsed, previous_live, rss in results:
     workers[worker].append((number, heap, previous_live))
 assert len(workers) == 2, "Unexpected worker restart or missing worker"
 for samples in workers.values():
@@ -78,8 +103,15 @@ for samples in workers.values():
     mid = len(samples) // 2
     baseline = median(row[2] for row in samples[mid - window:mid])
     final = median(row[2] for row in samples[-window:])
-    print("Median live PHP bytes after GC at midpoint and end:", baseline, final)
+    print("Median live PHP bytes at midpoint and end:", baseline, final)
     assert final <= baseline + 1024**2, "Retained PHP memory grew by more than 1 MiB"
+window = min(1000, COUNT // 5)
+midpoint = COUNT // 2
+rss_mid = median(r[5] for r in results[midpoint - window:midpoint])
+rss_end = median(r[5] for r in results[-window:])
+if rss_mid and rss_end:
+    print("Process RSS at midpoint and end (KiB):", rss_mid, rss_end)
+    assert rss_end <= rss_mid + 32 * 1024, "Process RSS grew by more than 32 MiB"
 times = quantiles([r[3] for r in results[50:]], n=100)
 print(f"{COUNT} responses, p50 {times[49]:.2f} ms, p95 {times[94]:.2f} ms, p99 {times[98]:.2f} ms")
 print("Requests and peak allocated bytes per worker", [(len(v), max(h for _, h, _ in v)) for v in workers.values()])
@@ -107,8 +139,9 @@ def inspect(lines):
             for scope in resource["scopeSpans"]:
                 for span in scope["spans"]:
                     i = int(span["traceId"], 16)
-                    if i > COUNT:
+                    if i == COUNT + 1:
                         continue
+                    assert i in sampled, "Unexpected trace for an unsampled or unknown request"
                     totals[i] += 1
                     if span["name"] in ("kernel.request", "cache.get"):
                         assert i == 1, "Unexpected diagnostic span"
@@ -136,9 +169,9 @@ for attempt in range(20):
                 roots, totals, detail, drops = inspect(stream)
         except json.JSONDecodeError:
             continue
-        if len(roots) == COUNT and drops:
+        if roots.keys() == sampled and drops:
             assert detail == {"kernel.request", "cache.get"}, detail
-            assert all(roots[i] == 1 and 1 <= totals[i] <= 10 for i in range(1, COUNT + 1))
+            assert all(roots[i] == 1 and 1 <= totals[i] <= 10 for i in sampled)
             assert totals[1] == 10
             print(f"Verified {sum(totals.values())} spans, {len(roots)} unique request traces")
             break

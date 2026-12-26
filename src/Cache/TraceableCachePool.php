@@ -36,6 +36,14 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
  */
 class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableInterface, ResetInterface
 {
+    // Subclasses may override traced(). Only skip its callbacks for the bundle's own decorators.
+    private const BUILTIN_POOLS = [
+        self::class,
+        TraceableTagAwareCachePool::class,
+        TraceableNamespacedCachePool::class,
+        TraceableNamespacedTagAwareCachePool::class,
+    ];
+
     private ?TracerInterface $tracer = null;
 
     protected CacheItemPoolInterface $pool;
@@ -72,6 +80,26 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
             return $callback($item, $save);
         };
+        if (0 === $this->minDurationMs && \in_array(static::class, self::BUILTIN_POOLS, true)) {
+            $span = $this->getTracer()->spanBuilder('cache.get')
+                ->setAttribute('cache.pool', $this->poolName)
+                ->setAttribute('cache.key', $this->redactKeys ? 'REDACTED' : $key)
+                ->startSpan();
+            $open = OpenSpan::activate($this, $span);
+            try {
+                $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                self::countHit($hit);
+                $span->setAttribute('cache.hit', $hit);
+
+                return $result;
+            } catch (\Throwable $e) {
+                SpanFailure::record($span, $e);
+
+                throw $e;
+            } finally {
+                $open->end();
+            }
+        }
         $pool = $this->pool;
 
         return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
@@ -99,11 +127,16 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     /** @return array{'cache.hit': bool} */
     private static function hit(bool $hit): array
     {
+        self::countHit($hit);
+
+        return ['cache.hit' => $hit];
+    }
+
+    private static function countHit(bool $hit): void
+    {
         if (null !== $totals = MainSpanTotals::current()) {
             $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
         }
-
-        return ['cache.hit' => $hit];
     }
 
     /** @return array{'cache.key': string} */

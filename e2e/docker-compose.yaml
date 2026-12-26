@@ -6,4 +6,4 @@ services:
       - ./collector-config.yaml:/etc/otelcol/config.yaml:ro
       - ./output:/output
     ports:
-      - "4318:4318"
+      - "127.0.0.1:4318:4318"

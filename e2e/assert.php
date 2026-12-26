@@ -86,6 +86,17 @@ fwrite(STDOUT, sprintf("Collector received %d span(s): %s\n", count($spans), imp
 $server = findSpan($spans, 'GET /hello/{name}');
 $check(null !== $server, 'SERVER span "GET /hello/{name}" arrived at the collector');
 
+if ($argc > 1) {
+    $expected = array_slice($argv, 1);
+    $probes = array_filter($spans, static fn (array $span): bool => 'traceway.test-export' === $span['name']);
+    $actual = array_column($probes, 'traceId');
+    sort($expected);
+    sort($actual);
+    $check(2 === count(array_unique($expected)) && $expected === $actual, 'JSON and Protobuf CLI exports match their reported trace IDs');
+    $extra = array_filter($spans, static fn (array $span): bool => 'traceway.test-export' !== $span['name'] && $span['traceId'] !== ($server['traceId'] ?? null));
+    $check([] === $extra, 'CLI probes emitted no extra command spans');
+}
+
 if (null !== $server) {
     $check(isServerKind($server['kind']), 'server span has SpanKind SERVER');
     $check('/hello/{name}' === ($server['attributes']['http.route'] ?? null), 'http.route is the route template');

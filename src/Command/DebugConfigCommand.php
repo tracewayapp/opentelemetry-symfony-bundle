@@ -20,7 +20,7 @@ final class DebugConfigCommand extends DiagnosticCommand
     {
         $context = $this->runner->context(true);
         $settings = ['enabled' => (bool) $context->param('open_telemetry.enabled', true)];
-        foreach (['traces.enabled', 'metrics.enabled', 'logs.export.enabled', 'logs.correlation.enabled', 'traces.record_user_id', 'traces.lock.enabled'] as $key) {
+        foreach (['traces.enabled', 'metrics.enabled', 'logs.export.enabled', 'logs.correlation.enabled', 'traces.record_user_id', 'traces.lock.enabled', 'traces.rate_limiter.enabled', 'traces.notifier.enabled'] as $key) {
             $settings[$key] = (bool) $context->param('open_telemetry.'.$key, false);
         }
         $settings['traces.cache.redact_keys'] = (bool) $context->param('open_telemetry.cache_redact_keys', true);

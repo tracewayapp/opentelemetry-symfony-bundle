@@ -1,0 +1,25 @@
+name: OTLP gRPC
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  native-grpc:
+    name: Native PHP gRPC export to the Collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check spans, logs, metric exemplars and receiver failure
+        run: bash e2e/grpc/run.sh

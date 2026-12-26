@@ -1,0 +1,6 @@
+**
+!composer.json
+!src/**
+!config/**
+!e2e/grpc/composer.json
+!e2e/grpc/*.php

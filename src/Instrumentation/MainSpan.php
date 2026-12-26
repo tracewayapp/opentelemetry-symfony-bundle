@@ -39,7 +39,7 @@ final class MainSpan
 
     public static function current(): ?SpanInterface
     {
-        return Context::getCurrent()->get(self::key());
+        return null === self::$key ? null : Context::getCurrent()->get(self::$key);
     }
 
     /** @return ContextKeyInterface<SpanInterface> */

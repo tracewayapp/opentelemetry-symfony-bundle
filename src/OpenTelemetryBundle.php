@@ -20,6 +20,7 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\InstrumentationRep
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\LockTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\RateLimiterTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
@@ -87,6 +88,7 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new HttpClientMetricsPass());
         $container->addCompilerPass(new CacheTracingPass());
         $container->addCompilerPass(new LockTracingPass());
+        $container->addCompilerPass(new RateLimiterTracingPass());
         $container->addCompilerPass(new MessengerMiddlewarePass(), priority: 10);
         $container->addCompilerPass(new UserIdPass());
         $container->addCompilerPass(new AiInstrumentationPass());

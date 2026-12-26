@@ -29,6 +29,16 @@ final class OpenSpanTest extends TestCase
         $this->tearDownOTel();
     }
 
+    public function testEndedSpanReleasesItsContextWithoutWaitingForCycleCollection(): void
+    {
+        $open = OpenSpan::activate($this, $this->span('short operation'));
+        $reference = \WeakReference::create($open);
+        $open->end();
+        unset($open);
+
+        self::assertNull($reference->get());
+    }
+
     public function testClosingASpanFirstClosesWhatIsStillActiveInside(): void
     {
         $outer = OpenSpan::activate($this, $this->span('outer'));

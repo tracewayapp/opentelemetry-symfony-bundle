@@ -1,5 +1,7 @@
 /tests/              export-ignore
 /e2e/                export-ignore
+/examples/monitoring/tests/ export-ignore
+/examples/monitoring/alerts.test.yml export-ignore
 /phpunit.dist.xml    export-ignore
 /phpstan.neon.dist   export-ignore
 /.github/            export-ignore

@@ -129,6 +129,8 @@ convention.
 | `scheduler.*`, `messaging.message.class`, `messenger.retry_count` | Scheduled work, message types and retries |
 | `traceway.messaging.queue.duration` | Estimated seconds from dispatch to processing |
 | `traceway.lock.*` | Lock mode, blocking behavior and acquisition result |
+| `traceway.rate_limiter.*` | Token count and decision on [named limiters](integrations.md#rate-limiter) |
+| `traceway.notifier.recipient_count` | Number of recipients passed to [Notifier](integrations.md#notifier) |
 | `traceway.db.*`, `traceway.spans_dropped` | Query totals, diagnostic detail and limits |
 | `traceway.distributed_trace_id` | Application-supplied distributed trace identifier |
 
@@ -161,7 +163,7 @@ names or values in the changelog.
 [weaver]: https://github.com/open-telemetry/weaver
 [checker]: ../e2e/conformance/check.php
 [genai]: https://github.com/open-telemetry/semantic-conventions-genai
-[results]: 4.3.md#verification
+[results]: 4.4.md#collector-and-semantic-conventions
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
 [metrics]: metrics.md#what-gets-measured
 [db-upgrade]: ../UPGRADE-4.0.md#database-span-attributes

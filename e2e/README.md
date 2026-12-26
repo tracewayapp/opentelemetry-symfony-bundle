@@ -11,6 +11,8 @@ Use a Git checkout because release archives exclude `e2e/`.
 | --- | --- | --- |
 | [Inspect a trace in Grafana][demo] | Follow the setup below | Docker Compose v2 and Composer |
 | [Check what the Collector receives][collector] | `bash e2e/run.sh` | Docker Compose v2 |
+| [Test native OTLP/gRPC](../docs/grpc.md) | `bash e2e/grpc/run.sh` | Docker |
+| [Verify Grafana queries and alert rules](../docs/monitoring.md) | `python3 examples/monitoring/tests/check.py` | Docker, Python 3 and the dependencies in the guide |
 | [Exercise failure handling][failures] | `bash e2e/failures.sh` | Local PHP with loopback access |
 | [Check semantic conventions][weaver] | `bash e2e/conformance/run.sh` | Docker, cURL and access to the registry |
 | [Exercise persistent workers][workers] | `bash e2e/worker/run.sh` | Docker Compose v2 and Python 3 |
@@ -79,7 +81,9 @@ The assertions cover the following behavior.
   receives a 404 from the local receiver.
 - Five of 22 database operations produce spans. The controller span reports
   `traceway.db.spans_dropped=17`. No span uses `db.statement`.
-- All spans belong to the same trace.
+- All spans for the HTTP request belong to the same trace.
+- Two calls to `traceway:test-export` send one span each, over JSON and
+  Protobuf. The received trace IDs match the CLI output.
 
 ## Failures
 
@@ -137,10 +141,28 @@ $ KEEP_ALIVE=1 PROTOCOL=http/json REQUESTS=10000 bash e2e/worker/run.sh
 $ KEEP_ALIVE=1 PROTOCOL=http/protobuf REQUESTS=10000 bash e2e/worker/run.sh
 ```
 
-Compare live PHP memory after garbage collection at the midpoint and
-near the end. Each response reports the previous request's measurement,
-so the last sample covers the penultimate request. Peak allocated memory
-is measured separately during response handling.
+To exercise a mix of sampled and unsampled requests at a steady rate,
+let PHP collect cycles on its normal schedule.
+
+```console
+$ REQUESTS=100000 KEEP_ALIVE=1 PROTOCOL=http/protobuf TARGET_RPS=400 SAMPLED_PERCENT=10 GC_EVERY=0 bash e2e/worker/run.sh
+```
+
+`TARGET_RPS` sets the request rate across all clients. The test fails if
+throughput falls below 95% of that rate. Leave it unset to run as fast as
+the workers allow. Pick a rate your machine can sustain.
+
+`SAMPLED_PERCENT` sets the probability of a sampled incoming trace, from
+1 to 100. The first two requests always carry the sampled flag so the test
+can compare authorized and denied diagnostics. A fixed seed makes the rest
+reproducible. The test checks that the Collector receives exactly one server
+span per sampled request and no spans for unsampled requests.
+
+By default, each worker collects cycles after every request. Set `GC_EVERY`
+to a positive interval to collect less often or to zero for PHP's automatic
+collection. Each response reports the previous request's live PHP memory.
+The test also samples the shared process's resident set size (RSS) from
+`/proc/self/status` every 128 requests per worker.
 
 For a separate measurement of SDK conversion and serialization, run the
 exporter benchmark with its in-memory transport.
@@ -174,9 +196,11 @@ requires SQLite. Keep other benchmarks off the same host during the run.
 
 The long worker test checks live PHP memory after garbage collection. Each
 worker's median over the last 500 requests must stay within 1 MiB of the
-median over the 500 requests before its midpoint. GitHub Actions runs this
-check weekly and on manual E2E runs. Pull requests use the shorter worker
-test with both wire formats.
+median over the 500 requests before its midpoint. The process RSS limit
+allows 32 MiB of growth between the midpoint and final windows. GitHub
+Actions runs this check weekly and on manual E2E runs, followed by 30,000
+requests at 150 requests per second with 10% sampling and automatic garbage
+collection. Pull requests use the shorter worker test with both wire formats.
 
 ## Extending the Tests
 

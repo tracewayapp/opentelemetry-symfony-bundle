@@ -116,3 +116,12 @@ jobs:
           REQUESTS: '100000'
           KEEP_ALIVE: '1'
           PROTOCOL: http/protobuf
+      - name: Exercise mixed sampling at a sustained rate with normal PHP garbage collection
+        run: bash e2e/worker/run.sh
+        env:
+          REQUESTS: '30000'
+          TARGET_RPS: '150'
+          SAMPLED_PERCENT: '10'
+          GC_EVERY: '0'
+          KEEP_ALIVE: '1'
+          PROTOCOL: http/protobuf

@@ -1,0 +1,34 @@
+{
+    "name": "traceway/grpc-e2e",
+    "description": "Symfony and Monolog exporting all three signals over native OTLP/gRPC.",
+    "type": "project",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../..",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "traceway/opentelemetry-symfony": "dev-local"
+                }
+            }
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "ext-grpc": "*",
+        "open-telemetry/exporter-otlp": "^1.3",
+        "open-telemetry/transport-grpc": "^1.4",
+        "symfony/framework-bundle": "^8.2",
+        "symfony/monolog-bundle": "^4.0",
+        "traceway/opentelemetry-symfony": "dev-local"
+    },
+    "config": {
+        "allow-plugins": {
+            "php-http/discovery": false,
+            "tbachert/spi": true
+        },
+        "sort-packages": true
+    }
+}

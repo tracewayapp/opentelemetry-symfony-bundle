@@ -54,6 +54,7 @@ the SDK independently if you set `OTEL_PHP_AUTOLOAD_ENABLED=true`.
 | Decide which spans to keep | [Tracing][tracing], [sampling][sampling], [performance guide][performance] |
 | Inspect a request | [Request details][request], [kernel events][kernel], [trace links][links] |
 | Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache], [Lock](#symfony-lock) |
+| Trace notifications or rate limits | [Notifier and RateLimiter](integrations.md) |
 | Trace background work | [Console][console], [Messenger][messenger], [Scheduler and Mailer][scheduler] |
 | Trace templates or model calls | [Twig][twig], [Symfony AI][ai] |
 | Export other signals | [Logs][logs], [metrics][metrics] |
@@ -119,6 +120,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 ```
 
 Run [`traceway:doctor`][doctor] to check the required dependencies.
+See [OTLP/gRPC](grpc.md) for the complete setup and a delivery test for
+traces, metrics and logs.
 
 ## SDK Settings
 
@@ -665,7 +668,7 @@ host exclusions under `metrics` if you want to suppress both signals.
 
 ## Complete Defaults
 
-These are the defaults for the 4.4 development branch. Use the smaller examples above
+These are the defaults for 4.4. Use the smaller examples above
 to override individual settings. In particular, a copied `enabled: false`
 keeps an optional section disabled even when you add other options.
 
@@ -737,6 +740,10 @@ open_telemetry:
             root_spans: false
             all_buses: false
             excluded_messages: []
+        notifier:
+            enabled: false
+        rate_limiter:
+            enabled: false
         lock:
             enabled: false
         doctrine:

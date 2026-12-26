@@ -16,6 +16,7 @@ const EXPECTED_SPANS = [
     'GET /checkout/{id}', 'GET /fail', 'GET /stream', 'GET', 'POST', 'checkout', 'cache.get', 'cache.delete', 'cache.invalidate_tags',
     'INSERT users', 'SELECT users users', 'BEGIN shop', 'SELECT missing', 'twig.render page', 'twig.render part',
     'create', 'send', 'send Order', 'process Order', 'process Cleanup', 'app:import',
+    'notifier.send', 'rate_limiter.consume',
 ];
 
 const EXPECTED_METRICS = [
@@ -23,7 +24,13 @@ const EXPECTED_METRICS = [
     'messaging.client.consumed.messages', 'messaging.process.duration', 'messaging.client.sent.messages',
 ];
 
-$report = json_decode((string) file_get_contents($argv[1]), true, 512, \JSON_THROW_ON_ERROR);
+$json = (string) file_get_contents($argv[1]);
+foreach (['private-limiter-key', 'private-notification', 'private-recipient@example.org'] as $secret) {
+    if (str_contains($json, $secret)) {
+        throw new RuntimeException('A private limiter key or notification field reached the checker.');
+    }
+}
+$report = json_decode($json, true, 512, \JSON_THROW_ON_ERROR);
 
 $problems = $names = [];
 $exceptionLog = $exceptionEvent = false;

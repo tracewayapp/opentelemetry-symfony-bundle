@@ -18,6 +18,9 @@ use Symfony\Component\HttpKernel\KernelEvents;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 use Traceway\OpenTelemetryBundle\Twig\OpenTelemetryTwigExtension;
+use Twig\Environment;
+use Twig\Extension\ProfilerExtension;
+use Twig\Loader\ArrayLoader;
 use Twig\Profiler\Profile;
 
 final class OpenTelemetryTwigExtensionTest extends TestCase
@@ -130,12 +133,55 @@ final class OpenTelemetryTwigExtensionTest extends TestCase
         self::assertSame('my-app', $spans[0]->getInstrumentationScope()->getName());
     }
 
-    public function testGetNodeVisitorsReturnsProfilerNodeVisitor(): void
+    public function testCompiledTemplatesPreserveNestingWithoutProfilingBlocksAndMacros(): void
     {
-        $visitors = $this->extension->getNodeVisitors();
+        $twig = new Environment(new ArrayLoader([
+            'layout' => '{% block body %}{% endblock %}',
+            'page' => '{% extends "layout" %}{% block body %}{% include "row" %}{% endblock %}',
+            'row' => '{% macro label() %}OK{% endmacro %}{{ _self.label() }}',
+        ]));
+        $twig->addExtension($this->extension);
 
-        self::assertCount(1, $visitors);
-        self::assertInstanceOf(\Twig\Profiler\NodeVisitor\ProfilerNodeVisitor::class, $visitors[0]);
+        self::assertSame('OK', $twig->render('page'));
+        $spans = $this->exporter->getSpans();
+        self::assertCount(3, $spans);
+        self::assertSame('twig.render row', $spans[0]->getName());
+        self::assertSame('twig.render layout', $spans[1]->getName());
+        self::assertSame('twig.render page', $spans[2]->getName());
+        self::assertSame($spans[1]->getSpanId(), $spans[0]->getParentSpanId());
+        self::assertSame($spans[2]->getSpanId(), $spans[1]->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testCompiledTemplatesCanRunAlongsideTheTwigProfiler(): void
+    {
+        $profile = new Profile();
+        $twig = new Environment(new ArrayLoader(['profiled' => '{% block content %}Hello{% endblock %}']), ['use_yield' => true]);
+        $twig->addExtension(new ProfilerExtension($profile));
+        $twig->addExtension($this->extension);
+
+        self::assertSame('Hello', $twig->render('profiled'));
+        self::assertSame('profiled', $profile->getProfiles()[0]->getTemplate());
+        self::assertTrue($profile->getProfiles()[0]->getProfiles()[0]->isBlock());
+        self::assertCount(1, $this->exporter->getSpans());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testCompiledTemplateReleasesItsScopeEvenWhenRenderingFails(): void
+    {
+        $twig = new Environment(new ArrayLoader(['broken' => '{{ missing }}']), ['strict_variables' => true]);
+        $twig->addExtension($this->extension);
+        try {
+            $twig->render('broken');
+            self::fail('Expected a missing variable');
+        } catch (\Twig\Error\RuntimeError $e) {
+            self::assertStringContainsString('missing', $e->getMessage());
+        }
+
+        self::assertNull(Context::storage()->scope());
+        $spans = $this->exporter->getSpans();
+        self::assertCount(1, $spans);
+        self::assertSame(\OpenTelemetry\API\Trace\StatusCode::STATUS_ERROR, $spans[0]->getStatus()->getCode());
     }
 
     public function testDestructorDrainsSpansWhenLeaveNeverCalled(): void

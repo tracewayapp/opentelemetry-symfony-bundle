@@ -11,6 +11,8 @@ use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Kernel;
+use Symfony\Component\Notifier\NotifierInterface;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 use Twig\Environment;
@@ -45,6 +47,8 @@ final class ConformanceKernel extends Kernel
             'http_client' => true,
             'mailer' => ['dsn' => 'null://null', 'message_bus' => false],
             'messenger' => ['transports' => ['async' => 'in-memory://'], 'routing' => [Order::class => 'async']],
+            'notifier' => ['enabled' => true],
+            'rate_limiter' => ['orders' => ['policy' => 'fixed_window', 'limit' => 1, 'interval' => '1 minute', 'lock_factory' => null]],
         ]);
         $container->extension('monolog', ['handlers' => ['none' => ['type' => 'null']]]);
         $worker = 'worker' === $this->environment;
@@ -58,6 +62,8 @@ final class ConformanceKernel extends Kernel
             ],
             'traces' => [
                 'kernel' => !$worker,
+                'notifier' => !$worker,
+                'rate_limiter' => !$worker,
                 'max_spans_per_trace' => $worker ? 10 : 0,
                 'cache' => ['psr6' => $worker, 'min_duration_ms' => $worker ? 1000 : 0],
                 'doctrine' => ['record_statements' => $worker ? false : 'sanitized'],
@@ -91,6 +97,8 @@ final class ConformanceKernel extends Kernel
                 service('mailer.mailer'),
                 service('logger'),
                 service('open_telemetry.tracing'),
+                service(NotifierInterface::class),
+                service(RateLimiterFactoryInterface::class.' $ordersLimiter'),
             ])
             ->tag('controller.service_arguments')
             ->public();

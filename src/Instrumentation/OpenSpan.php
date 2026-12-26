@@ -90,6 +90,8 @@ final class OpenSpan
             $this->detachForeignScopes();
         }
         $this->scope = null;
+        // The context points back to this span. Break the cycle as soon as its scope is detached.
+        $this->context = null;
         // The SDK's debug scopes give a notice when something is out of order, which Symfony turns into an exception.
         @$scope->detach();
     }
@@ -205,11 +207,16 @@ final class OpenSpan
             if (null === $open->scope || $open->fiber !== $this->fiber || ($abandonedOnly && null === $open->abandonedMessage) || !$open->isInside($this)) {
                 continue;
             }
-            if (null !== $open->abandonedMessage) {
-                $open->span->setAttribute(ErrorAttributes::ERROR_TYPE, null === $cause ? ErrorAttributes::ERROR_TYPE_VALUE_OTHER : ErrorTypeResolver::resolve($cause));
-                $open->span->setStatus(StatusCode::STATUS_ERROR, $open->abandonedMessage);
-            }
+            $open->markAbandoned($cause);
             $open->end();
+        }
+    }
+
+    public function markAbandoned(?\Throwable $cause): void
+    {
+        if (null !== $this->abandonedMessage) {
+            $this->span->setAttribute(ErrorAttributes::ERROR_TYPE, null === $cause ? ErrorAttributes::ERROR_TYPE_VALUE_OTHER : ErrorTypeResolver::resolve($cause));
+            $this->span->setStatus(StatusCode::STATUS_ERROR, $this->abandonedMessage);
         }
     }
 

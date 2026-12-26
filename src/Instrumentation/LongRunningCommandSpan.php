@@ -30,7 +30,7 @@ final class LongRunningCommandSpan
     /** True when the active span IS the marked worker root, not a descendant of it. */
     public static function isCurrent(ContextInterface $context): bool
     {
-        $marked = $context->get(self::key());
+        $marked = null === self::$key ? null : $context->get(self::$key);
 
         if (!$marked instanceof SpanInterface) {
             return false;

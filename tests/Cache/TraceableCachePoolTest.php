@@ -81,6 +81,20 @@ final class TraceableCachePoolTest extends TestCase
         self::assertSame('REDACTED', $this->exporter->getSpans()[1]->getAttributes()->get('cache.key'));
     }
 
+    public function testReadPreservesCustomTracingAndCallbackMetadata(): void
+    {
+        $pool = new class(new ArrayAdapter(), 'test', 'cache.app') extends TraceableCachePool {
+            protected function traced(string $spanName, array $attributes, \Closure $op, ?\Closure $outcome = null): mixed
+            {
+                return parent::traced('custom.'.$spanName, $attributes, $op, $outcome);
+            }
+        };
+
+        $pool->get('item', static fn (): string => 'value', 0.0, $metadata);
+        self::assertIsArray($metadata);
+        self::assertSame('custom.cache.get', $this->exporter->getSpans()[0]->getName());
+    }
+
     public function testGetCreatesSpanOnHit(): void
     {
         $inner = $this->createCachePool('cached-value', true);

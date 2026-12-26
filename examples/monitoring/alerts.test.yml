@@ -1,0 +1,172 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+
+tests:
+  - name: Busy service with slow requests, errors and a delayed queue
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="200",le="1"}'
+        values: '0+45x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="200",le="2.5"}'
+        values: '0+90x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="200",le="+Inf"}'
+        values: '0+90x20'
+      - series: 'http_server_request_duration_seconds_count{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="200"}'
+        values: '0+90x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="1"}'
+        values: '0+5x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="2.5"}'
+        values: '0+10x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="+Inf"}'
+        values: '0+10x20'
+      - series: 'http_server_request_duration_seconds_count{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503"}'
+        values: '0+10x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="30"}'
+        values: '0+5x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="60"}'
+        values: '0+10x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="+Inf"}'
+        values: '0+10x20'
+      - series: 'traceway_messaging_queue_duration_seconds_count{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '0+10x20'
+      - series: 'traceway_messaging_messages_failed_total{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '0+4x20'
+      - series: 'traceway_messaging_messages_dead_lettered_total{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '0+1x20'
+      - series: 'traceway_messaging_worker_memory_bytes{job="shop",otel_scope_name="opentelemetry-symfony",instance="shop-1"}'
+        values: '300000000+0x20'
+      - series: 'traceway_instrumentation_events_total{job="shop",otel_scope_name="opentelemetry-symfony",traceway_reason="export.failure"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SymfonyHttpServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: shop
+            exp_annotations:
+              summary: 'More than 5% of requests to shop return 5xx'
+              description: 'Check failing routes and recent deployments. The threshold requires at least 100 requests in five minutes.'
+      - eval_time: 15m
+        alertname: SymfonyHttpServerSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+            exp_annotations:
+              summary: 'HTTP p95 exceeds one second on shop'
+              description: 'Compare the slowest routes with their request volume and inspect traces of slow requests.'
+      - eval_time: 15m
+        alertname: SymfonyMessengerQueueDelay
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+              messaging_destination_name: async
+            exp_annotations:
+              summary: 'Queue p95 exceeds 30 seconds on shop / async'
+              description: 'Check consumer capacity, scheduled delays and retry backoff. Queue time starts at the original dispatch.'
+      - eval_time: 15m
+        alertname: SymfonyMessengerFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+              messaging_destination_name: async
+            exp_annotations:
+              summary: 'Repeated handler failures on shop / async'
+              description: 'Check worker exceptions and retry rates. Each failed attempt counts separately.'
+      - eval_time: 15m
+        alertname: SymfonyMessengerDeadLetters
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+              messaging_destination_name: async
+            exp_annotations:
+              summary: 'New dead letters from shop / async'
+              description: 'Inspect the failure transport and confirm the handler is safe to retry before replaying messages.'
+      - eval_time: 15m
+        alertname: SymfonyWorkerMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+              instance: shop-1
+            exp_annotations:
+              summary: 'Worker memory exceeds 256 MiB on shop / shop-1'
+              description: 'Compare PHP memory with the worker limit and check whether it drops after processing large messages.'
+      - eval_time: 15m
+        alertname: SymfonyTelemetryExportFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shop
+            exp_annotations:
+              summary: 'Repeated telemetry export failures on shop'
+              description: 'Check Collector availability, credentials and exporter logs. Run the bundle diagnostics in the affected environment.'
+      - eval_time: 4m
+        alertname: SymfonyHttpServerErrors
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SymfonyHttpServerSlow
+        exp_alerts: []
+
+  - name: Low traffic, other scopes, counter resets and recovery stay quiet
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="1"}'
+        values: '0+0x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="2.5"}'
+        values: '0+2x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503",le="+Inf"}'
+        values: '0+2x20'
+      - series: 'http_server_request_duration_seconds_count{job="shop",otel_scope_name="opentelemetry-symfony",http_response_status_code="503"}'
+        values: '0+2x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="busy",otel_scope_name="opentelemetry-symfony",http_response_status_code="200",le="1"}'
+        values: '0+1000x20'
+      - series: 'http_server_request_duration_seconds_bucket{job="busy",otel_scope_name="opentelemetry-symfony",http_response_status_code="200",le="+Inf"}'
+        values: '0+1000x20'
+      - series: 'http_server_request_duration_seconds_count{job="busy",otel_scope_name="opentelemetry-symfony",http_response_status_code="200"}'
+        values: '0+1000x20'
+      - series: 'http_server_request_duration_seconds_count{job="shop",otel_scope_name="another-meter",http_response_status_code="503"}'
+        values: '0+1000x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="30"}'
+        values: '0+0x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="60"}'
+        values: '0+1x20'
+      - series: 'traceway_messaging_queue_duration_seconds_bucket{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async",le="+Inf"}'
+        values: '0+1x20'
+      - series: 'traceway_messaging_queue_duration_seconds_count{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '0+1x20'
+      - series: 'traceway_messaging_messages_failed_total{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '0+1x20'
+      - series: 'traceway_messaging_messages_dead_lettered_total{job="shop",otel_scope_name="opentelemetry-symfony",messaging_destination_name="async"}'
+        values: '9+0x9 0+0x10'
+      - series: 'traceway_messaging_worker_memory_bytes{job="shop",otel_scope_name="opentelemetry-symfony",instance="shop-1"}'
+        values: '268435456+0x20'
+      - series: 'traceway_instrumentation_events_total{job="shop",otel_scope_name="opentelemetry-symfony",traceway_reason="export.recovered"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SymfonyHttpServerErrors
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyHttpServerSlow
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyMessengerQueueDelay
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyMessengerFailures
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyMessengerDeadLetters
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyWorkerMemoryHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SymfonyTelemetryExportFailures
+        exp_alerts: []

@@ -5,10 +5,19 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
-### 4.4 development branch
+### Preparing for 4.4
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 
+- Release a detached span's context immediately so PHP can reclaim it
+  before the next cycle collection. Reduce allocations on cache reads
+  and template renders. Rebuild the Twig cache to use the new visitor.
+- Add optional [RateLimiter and Notifier tracing](docs/integrations.md).
+  Both integrations are disabled by default.
+- Provide a [Grafana dashboard and Prometheus alerts](docs/monitoring.md)
+  for HTTP, Messenger and telemetry health.
+- Check native [OTLP/gRPC delivery](docs/grpc.md), HTTP CLI probe IDs
+  and worker memory under a sustained mix of sampling decisions.
 - Add a compile-time switch for automatic instrumentation, independent
   Doctrine connection filters and opt-in Symfony Lock acquisition spans.
 - Read propagation headers on demand. Skip work for dropped DBAL, cache
@@ -23,10 +32,8 @@ See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 - Add a PHP 8.6 CI job, a queued-message upgrade check, relative performance
   checks and a scheduled 100,000-request worker run.
 
-### 4.3 release preparation
-
-The following changes are planned for 4.3.0. See the [4.3 upgrade guide][upgrade]
-for configuration examples, compatibility checks and worker test results.
+The [4.3 upgrade guide][upgrade] covers the earlier changes included
+in this release, including the defaults that affect existing applications.
 
 ### Upgrade Notes
 

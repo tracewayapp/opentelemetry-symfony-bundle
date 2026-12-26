@@ -16,6 +16,7 @@ services:
     ports:
       - "127.0.0.1:${WORKER_PORT:-28470}:8080"
     environment:
+      GC_EVERY: "${GC_EVERY:-1}"
       OTEL_SERVICE_NAME: traceway-worker
       OTEL_PHP_AUTOLOAD_ENABLED: "true"
       OTEL_PHP_DETECTORS: env,host,os,process,service_instance

@@ -24,12 +24,14 @@ fi
 rm -rf var/cache
 php scenario.php
 
-echo "Waiting for spans to land in the collector output ..."
-for _ in $(seq 1 30); do
-    if [ -s output/traces.jsonl ]; then
-        break
-    fi
-    sleep 1
+probes=()
+for protocol in http/json http/protobuf; do
+    trace_id=$(OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="$protocol" \
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces \
+        php scenario.php --probe "$protocol")
+    probes+=("$trace_id")
 done
 
-php assert.php
+# Flush the file exporter before comparing the CLI output with the received spans.
+docker compose stop otel-collector
+php assert.php "${probes[@]}"

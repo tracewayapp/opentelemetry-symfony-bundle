@@ -131,6 +131,9 @@ before recording additional data.
 | Add a span around my own code | [Manual instrumentation][manual] |
 | Configure traces, logs or the SDK | [Configuration reference][config] |
 | Count events and measure latency | [Metrics][metrics] |
+| Set up Grafana and Prometheus alerts | [Monitoring guide](docs/monitoring.md) |
+| Send telemetry over native gRPC | [OTLP/gRPC setup and verification](docs/grpc.md) |
+| Trace notifications and rate limits | [Optional Symfony integrations](docs/integrations.md) |
 | Send trace context to AWS services | [AWS X-Ray][xray] |
 | Deploy PHP-FPM or long-running workers | [Deployment][deploy] |
 | Reduce overhead or export volume | [Performance][performance] |
@@ -138,7 +141,7 @@ before recording additional data.
 | Protect credentials, SQL and AI content | [Privacy controls](docs/privacy.md) |
 | Check a deployment or send a test span | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
-| Evaluate the 4.4 development branch | [What's new and verification results](docs/4.4.md) |
+| Prepare for 4.4 | [What's new and verification results](docs/4.4.md) |
 
 The documentation on this branch includes unreleased changes. If you use a
 published version, select its Git tag or check the [release history][changes].

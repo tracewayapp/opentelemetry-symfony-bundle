@@ -102,8 +102,9 @@ such header by default.
   [single request][diagnostics] or [profile a slow request][profiling].
 - **Prepare for production.** Review [deployment][deploy], [performance][perf],
   [data handling][privacy] and [semantic conventions][semconv].
-- **Check the evidence.** Read the [Symfony 8.2 test report][report] and the
-  [4.3 verification results][results], or [run the checks locally][e2e].
+- **Check the evidence.** Read the [Symfony 8.2 test report][report], the
+  [4.3 verification results][results] and the [PHP 8.6 results][php86], or
+  [run the checks locally][e2e].
 - **Upgrade.** Follow the guides for [2.0][v2], [3.0][v3], [4.0][v4] and
   [4.3][v43]. See the [changelog][changes] for individual releases.
 - **Get help.** [Report a bug][issues], [report a vulnerability privately][security]
@@ -129,6 +130,7 @@ such header by default.
 [semconv]: semantic-conventions.md
 [report]: production-test-results.md
 [results]: 4.3.md#verification
+[php86]: php-8.6-test-results.md
 [e2e]: ../e2e/README.md
 [v2]: ../UPGRADE-2.0.md
 [v3]: ../UPGRADE-3.0.md

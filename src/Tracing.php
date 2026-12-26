@@ -9,6 +9,7 @@ use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * Lightweight helper for creating OpenTelemetry spans with minimal boilerplate.
@@ -43,7 +44,7 @@ final class Tracing implements TracingInterface, ResetInterface
         }
 
         $span = $this->getTracer()
-            ->spanBuilder($name)
+            ->spanBuilder(Utf8::scrub($name))
             ->setSpanKind($kind)
             ->setAttributes($attributes)
             ->startSpan();

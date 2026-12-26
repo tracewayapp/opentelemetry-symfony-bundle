@@ -13,6 +13,7 @@ use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * @internal shared span-building logic for Doctrine connection and statement tracing
@@ -59,7 +60,7 @@ final class DbSpanBuilder
         if ($recordStatements) {
             $text = $sanitizeStatements ? SqlSummary::maskLiterals($sql, $dbSystem) : $sql;
             // A bulk INSERT or a long IN list would otherwise be megabytes on one span.
-            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $maxStatementLength > 0 && \strlen($text) > $maxStatementLength ? mb_strcut($text, 0, $maxStatementLength, 'UTF-8').'…' : $text);
+            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $maxStatementLength > 0 && \strlen($text) > $maxStatementLength ? Utf8::cut($text, $maxStatementLength).'…' : Utf8::scrub($text));
         }
 
         if (null !== $serverAddress) {

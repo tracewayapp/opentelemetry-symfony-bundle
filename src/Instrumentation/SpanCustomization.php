@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Instrumentation;
 
 use OpenTelemetry\API\Trace\SpanInterface;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /** @internal */
 final class SpanCustomization
@@ -30,7 +31,7 @@ final class SpanCustomization
             foreach ($this->resolvers as $resolver) {
                 $custom = $resolver->resolve($subject, $name);
                 if (null !== $custom && '' !== trim($custom)) {
-                    $span->updateName($custom);
+                    $span->updateName(Utf8::scrub($custom));
                     break;
                 }
             }

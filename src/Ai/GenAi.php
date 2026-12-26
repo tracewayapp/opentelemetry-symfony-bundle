@@ -10,6 +10,7 @@ use Symfony\AI\Platform\Metadata\Metadata;
 use Symfony\AI\Platform\Model;
 use Symfony\AI\Platform\PlatformInterface;
 use Symfony\AI\Platform\TokenUsage\TokenUsageInterface;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * Maps symfony/ai to the GenAI semantic conventions 0.1.0, which live in a repository of their own.
@@ -59,7 +60,7 @@ final class GenAi
     /** A model name can carry options, as in "gpt-5?temperature=0.5". */
     public static function modelName(string|Model $model): string
     {
-        return $model instanceof Model ? $model->getName() : explode('?', $model, 2)[0];
+        return Utf8::scrub($model instanceof Model ? $model->getName() : explode('?', $model, 2)[0]);
     }
 
     public static function operationName(string|Model $model, PlatformInterface $platform): string

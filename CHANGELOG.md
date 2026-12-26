@@ -124,6 +124,10 @@ Review your dashboards, alerts and data retention policies before deploying.
   `Psr\Http\Client\ClientInterface` to allow decoration.
 - Invalid UTF-8 in HTTP attributes and exceptions no longer breaks exports.
   Exported logs interpolate message placeholders.
+- Invalid UTF-8 in a SQL identifier, custom span name or log context key no
+  longer drops the whole export. Log attributes with an empty key are skipped.
+- Recording AI content or long SQL works without the mbstring extension.
+  The bundle now requires `symfony/polyfill-mbstring`.
 - Shutdown handling attempts to finish spans after `exit()`, fatal errors
   and disconnected streaming clients. Memory exhaustion can still prevent
   export. Leaked scopes no longer affect the next request in a worker.

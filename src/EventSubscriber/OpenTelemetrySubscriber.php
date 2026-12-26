@@ -44,6 +44,7 @@ use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * Automatic HTTP request instrumentation for Symfony using OpenTelemetry.
@@ -154,7 +155,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $distributedTraceId = $request->headers->get('traceway-trace-id');
         if (null !== $distributedTraceId && '' !== $distributedTraceId) {
-            $span->setAttribute('traceway.distributed_trace_id', CapturedHeaders::text($distributedTraceId));
+            $span->setAttribute('traceway.distributed_trace_id', Utf8::scrub($distributedTraceId));
         }
 
         $context = $span->storeInContext($parentContext);
@@ -435,11 +436,11 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $attributes = [
             HttpAttributes::HTTP_REQUEST_METHOD => $normalizedMethod,
-            UrlAttributes::URL_PATH => $request->getBaseUrl().$request->getPathInfo(),
+            UrlAttributes::URL_PATH => Utf8::scrub($request->getBaseUrl().$request->getPathInfo()),
             UrlAttributes::URL_SCHEME => $request->getScheme(),
             ServerAttributes::SERVER_ADDRESS => $request->getHost(),
             ServerAttributes::SERVER_PORT => $request->getPort(),
-            UserAgentAttributes::USER_AGENT_ORIGINAL => null === $userAgent ? null : CapturedHeaders::text($userAgent),
+            UserAgentAttributes::USER_AGENT_ORIGINAL => null === $userAgent ? null : Utf8::scrub($userAgent),
             NetworkAttributes::NETWORK_PROTOCOL_VERSION => ProtocolVersion::fromServerProtocol($request->getProtocolVersion()),
         ];
 

@@ -30,6 +30,7 @@ final class UrlSanitizer
 
     public static function sanitizeUrl(string $url): string
     {
+        $url = Utf8::scrub($url);
         // Greedy up to the last "@" before path/query so userinfo containing "@" is fully redacted.
         $sanitized = preg_replace(
             '#^([a-z][a-z0-9+.-]*://|//)[^/?\#]*@#i',

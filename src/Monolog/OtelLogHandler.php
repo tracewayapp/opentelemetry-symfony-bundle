@@ -12,6 +12,7 @@ use Monolog\LogRecord;
 use Monolog\Processor\PsrLogMessageProcessor;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Logs\LoggerInterface;
+use OpenTelemetry\API\Logs\LogRecordBuilderInterface;
 use OpenTelemetry\API\Logs\Severity;
 use OpenTelemetry\SDK\Common\Exception\StackTraceFormatter;
 use Symfony\Component\ErrorHandler\Error\OutOfMemoryError;
@@ -20,6 +21,7 @@ use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 use Traceway\OpenTelemetryBundle\Util\MemoryLimit;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * Monolog handler that exports log records via the OpenTelemetry Logs API.
@@ -115,7 +117,7 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                     $builder->setAttribute('exception.stacktrace', UrlSanitizer::sanitizeText(StackTraceFormatter::format($value)));
                     continue;
                 }
-                $builder->setAttribute($contextPrefix.$key, $this->toAttributeValue($value));
+                $this->setAttribute($builder, $contextPrefix.$key, $value);
             }
 
             [$file, $line, $function] = $this->resolveCodeAttributes($record->extra);
@@ -138,7 +140,7 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                 if (\in_array($key, self::INTROSPECTION_EXTRA_KEYS, true)) {
                     continue;
                 }
-                $builder->setAttribute($extraPrefix.$key, $this->toAttributeValue($value));
+                $this->setAttribute($builder, $extraPrefix.$key, $value);
             }
 
             $builder->emit();
@@ -260,6 +262,14 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
             return (new PsrLogMessageProcessor())($record)->message;
         } catch (\Throwable) {
             return $record->message;
+        }
+    }
+
+    /** Context keys can be field names a client made up, and OpenTelemetry has no empty ones. */
+    private function setAttribute(LogRecordBuilderInterface $builder, string $key, mixed $value): void
+    {
+        if ('' !== $key) {
+            $builder->setAttribute(Utf8::scrub($key), $this->toAttributeValue($value));
         }
     }
 

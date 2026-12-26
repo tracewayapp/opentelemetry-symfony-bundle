@@ -18,6 +18,7 @@ use Symfony\AI\Platform\Result\TextResult;
 use Symfony\AI\Platform\Result\ToolCall;
 use Symfony\AI\Platform\Result\ToolCallResult;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * What was said to a model and what it answered, in the message format of the GenAI conventions. Opt-in: it is personal data.
@@ -148,7 +149,7 @@ final class ContentRecorder
 
     private function cut(string $text): string
     {
-        return \strlen($text) > $this->maxLength ? mb_strcut($text, 0, $this->maxLength, 'UTF-8').'…' : $text;
+        return Utf8::cut($text, $this->maxLength).(\strlen($text) > $this->maxLength ? '…' : '');
     }
 
     private function encode(mixed $value): string

@@ -26,6 +26,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * OpenTelemetry middleware for Symfony Messenger.
@@ -181,7 +182,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
     {
         $messageClass = $envelope->getMessage()::class;
         $traceStamp = $envelope->last(TraceStamp::class);
-        $name = $traceStamp?->getName() ?? '';
+        $name = Utf8::scrub($traceStamp?->getName() ?? '');
         $spanName = '' !== $name ? 'process '.$name : $this->resolveSpanName($messageClass, 'process');
         $strategy = $traceStamp?->getStrategy() ?? ($this->rootSpans ? TraceStamp::LINK : TraceStamp::CONTINUE);
         // Not a delivery: the worker reuses the last message of a batch to tell its handler to process what it collected.

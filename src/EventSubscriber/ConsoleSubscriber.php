@@ -22,6 +22,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
+use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
  * Automatic console command instrumentation for Symfony using OpenTelemetry.
@@ -227,7 +228,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             }
         }
 
-        return $this->recordArguments ? $args : self::redact($args, $commandName);
+        return array_map(Utf8::scrub(...), $this->recordArguments ? $args : self::redact($args, $commandName));
     }
 
     /**

@@ -918,10 +918,11 @@ final class OpenTelemetrySubscriberTest extends TestCase
         self::assertArrayNotHasKey('http.response.header.x-other', $attributes);
     }
 
-    public function testNonUtf8HeaderBytesAreScrubbedOnlyOnTheSpan(): void
+    public function testNonUtf8RequestBytesAreScrubbedOnlyOnTheSpan(): void
     {
         $this->subscriber = new OpenTelemetrySubscriber(capturedRequestHeaders: ['X-Tenant'], capturedResponseHeaders: ['X-Cache']);
         $request = Request::create('/');
+        $request->server->set('REQUEST_URI', "/caf\xe9");
         $request->headers->set('User-Agent', "client-\xff");
         $request->headers->set('traceway-trace-id', "id-\x80");
         $request->headers->set('X-Tenant', ['café', "tenant-\xff"]);
@@ -929,6 +930,7 @@ final class OpenTelemetrySubscriberTest extends TestCase
 
         $attributes = $this->serve($request, $response)->getAttributes()->toArray();
 
+        self::assertSame(mb_scrub("/caf\xe9", 'UTF-8'), $attributes['url.path']);
         self::assertSame(mb_scrub("client-\xff", 'UTF-8'), $attributes['user_agent.original']);
         self::assertSame(mb_scrub("id-\x80", 'UTF-8'), $attributes['traceway.distributed_trace_id']);
         self::assertSame(['café', mb_scrub("tenant-\xff", 'UTF-8')], $attributes['http.request.header.x-tenant']);

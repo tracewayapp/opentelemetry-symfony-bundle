@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 
+use Traceway\OpenTelemetryBundle\Util\Utf8;
+
 /**
  * A SQL statement's operations and tables in order, as semconv defines db.query.summary: "SELECT songs artists".
  *
@@ -153,7 +155,8 @@ final class SqlSummary
             return new self();
         }
 
-        $tokens = $matches[0];
+        // An identifier in another encoding must not end up in the span name.
+        $tokens = mb_check_encoding($sql, 'UTF-8') ? $matches[0] : array_map(Utf8::scrub(...), $matches[0]);
         $count = \count($tokens);
 
         /** @var list<non-empty-string> $parts */

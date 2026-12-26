@@ -62,6 +62,39 @@ final class DbSpanBuilderTest extends TestCase
         self::assertArrayNotHasKey('db.statement', $attrs);
     }
 
+    public function testAStatementLongerThanTheLimitIsCut(): void
+    {
+        $sql = 'INSERT INTO orders (note) VALUES '.implode(', ', array_fill(0, 5000, "('é')"));
+
+        $span = DbSpanBuilder::startSpan(Globals::tracerProvider()->getTracer('test'), $sql, true, 'postgresql', 'shop', null, null, maxStatementLength: 100);
+        $span->end();
+
+        $text = $this->exporter->getSpans()[0]->getAttributes()->get('db.query.text');
+        self::assertIsString($text);
+        self::assertStringEndsWith('…', $text);
+        self::assertLessThanOrEqual(100 + \strlen('…'), \strlen($text));
+        self::assertTrue(mb_check_encoding($text, 'UTF-8'), 'The cut may not split a character.');
+        self::assertStringStartsWith('INSERT INTO orders (note) VALUES ', $text);
+    }
+
+    public function testAStatementIsMaskedBeforeItIsCut(): void
+    {
+        $span = DbSpanBuilder::startSpan(Globals::tracerProvider()->getTracer('test'), "SELECT * FROM users WHERE email = 'ada@example.com' AND id = 42", true, 'postgresql', 'shop', null, null, true, maxStatementLength: 40);
+        $span->end();
+
+        self::assertSame('SELECT * FROM users WHERE email = ? AND …', $this->exporter->getSpans()[0]->getAttributes()->get('db.query.text'));
+    }
+
+    public function testNoLimitKeepsTheWholeStatement(): void
+    {
+        $sql = 'SELECT '.str_repeat('1, ', 20000).'1';
+
+        $span = DbSpanBuilder::startSpan(Globals::tracerProvider()->getTracer('test'), $sql, true, 'postgresql', 'shop', null, null);
+        $span->end();
+
+        self::assertSame($sql, $this->exporter->getSpans()[0]->getAttributes()->get('db.query.text'));
+    }
+
     public function testCreateWithoutRecordStatements(): void
     {
         $tracer = Globals::tracerProvider()->getTracer('test');

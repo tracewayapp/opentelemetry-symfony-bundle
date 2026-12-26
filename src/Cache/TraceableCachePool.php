@@ -20,6 +20,7 @@ use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
@@ -176,15 +177,41 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     /**
      * @template T
      *
-     * @param non-empty-string                                  $spanName
-     * @param array<non-empty-string, mixed>                    $attributes
-     * @param \Closure(): T                                     $op
-     * @param (\Closure(): array<non-empty-string, mixed>)|null $outcome    what is known once the operation succeeded
+     * @param non-empty-string                                                  $spanName
+     * @param array<non-empty-string, mixed>                                    $attributes
+     * @param \Closure(): T                                                     $op
+     * @param (\Closure(): array<non-empty-string, bool|int|float|string>)|null $outcome    what is known once the operation succeeded
      *
      * @return T
      */
     protected function traced(string $spanName, array $attributes, \Closure $op, ?\Closure $outcome = null): mixed
     {
+        // Without a minimum duration every operation gets a span, so it can be the parent of what a miss runs.
+        if (0 === $this->minDurationMs) {
+            $span = $this->getTracer()
+                ->spanBuilder($spanName)
+                ->setSpanKind(SpanKind::KIND_INTERNAL)
+                ->setAttribute('cache.pool', $this->poolName)
+                ->setAttributes($attributes)
+                ->startSpan();
+            $open = OpenSpan::activate($this, $span);
+
+            try {
+                $result = $op();
+                if (null !== $outcome) {
+                    $span->setAttributes($outcome());
+                }
+
+                return $result;
+            } catch (\Throwable $e) {
+                SpanFailure::record($span, $e);
+
+                throw $e;
+            } finally {
+                $open->end();
+            }
+        }
+
         $start = Clock::getDefault()->now();
         $failure = null;
 

@@ -23,6 +23,9 @@ No code or configuration has to change, but several fixes change what reaches yo
 - **More spans**: tag-aware cache pools, failed connections, and statements that fail while being prepared; and those of Symfony AI, when `symfony/ai-bundle` is installed.
 - **Cache operations outside a request, command or message are not traced** any more: a worker that keeps its schedule in a cache exported a trace of one span per poll. `traces.cache.only_with_parent: false` brings them back.
 - **`network.protocol.version` is left out for versions that do not exist** (`HTTP/1.37`), and `network.peer.address` with `record_client_ip: false`.
+- **What a cache miss runs is below the cache span.** A query in the callback of `cache.get` was a sibling of the cache span; it is its child now. With `traces.cache.min_duration_ms` set it still is a sibling, since the span is only created once the read is over.
+- **SQL longer than 16384 bytes is cut** in `db.query.text`. `traces.doctrine.max_statement_length` moves the limit, and `0` removes it.
+- **A redispatched schedule has `messaging.operation.name: redispatch`**, as its span name says. It was `process`.
 - **A sampler you built yourself** that keeps spans below a parent it dropped has to be set as `traces.sampler`. Otherwise queries, cache reads, templates and kernel events below a dropped span are no longer offered to it. The SDK's own samplers never keep such spans.
 
 ### Added
@@ -37,7 +40,8 @@ No code or configuration has to change, but several fixes change what reaches yo
 - **`traces.http_client.propagate_to`** limits which hosts receive the trace context and baggage.
 - **`traces.redacted_query_parameters`** adds to the query parameters whose values are not recorded.
 - **`traces.doctrine.propagate_context`** (default off) appends the trace context to each statement as a comment, for the logs and tools of the database.
-- **Outage protection** (`sdk.outage_protection`, default off) — a collector that does not answer costs 40 s per request with the SDK's defaults. With this on, the first failed export pauses all exports to that collector for `cooldown` seconds, across PHP processes; then one of them finds out whether it is back. See [When the collector is down](docs/configuration.md#when-the-collector-is-down).
+- **`traces.doctrine.max_statement_length`** (16384 bytes) cuts the statements `record_statements` would record whole: a bulk `INSERT` or an `IN` list of thousands was megabytes on one span.
+- **Outage protection** (`sdk.outage_protection`, default off) — a collector that does not answer costs every request the export timeout, 10 s by default, and 40 s with SDK releases that retry three times. With this on, the first failed export pauses all exports to that collector for `cooldown` seconds, across PHP processes; then one of them finds out whether it is back. A wrong token or path (401, 403, 404) pauses them as well, since every export would fail and log the same way; only a refused payload (400, 413, 422) does not. See [When the collector is down](docs/configuration.md#when-the-collector-is-down).
 - **`user.id` on the request span** (`traces.record_user_id`, default off), from Symfony Security, without forcing a lazy firewall to authenticate.
 - **HTTP header capture** (`traces.captured_request_headers` / `captured_response_headers`, and the same under `traces.http_client`) as `http.request.header.*` and `http.response.header.*`. Credentials are recorded as `REDACTED`.
 - **`traces.doctrine.record_statements: sanitized`** records SQL with string and number literals replaced by `?` and comments dropped.
@@ -85,12 +89,21 @@ No code or configuration has to change, but several fixes change what reaches yo
 - **A cancelled Guzzle request ends its span.**
 - **`traceway:doctor`** sends an empty export with your headers instead of an anonymous `HEAD`, and reports refused credentials, wrong paths and unsupported protocols. It no longer accepts the samplers `xray` and `jaeger_remote`, which the PHP SDK does not have, or an exporter whose package is missing; an unset endpoint is no error, since the SDK has a default.
 - **Symfony 8.2** — cache pools are told about the shutdown, so they close their connections, and a redispatched schedule stays in the trace of its run.
+- **A PSR-18 client that another service type-hints by its class is left undecorated.** The decorator replaced the service, so `__construct(private AcmeClient $client)`, the usual way to autowire one, failed with a `TypeError` once the bundle was installed. Type-hint `Psr\Http\Client\ClientInterface` to have such a client traced; `traceway:doctor` names the clients it left alone and who asks for them.
+- **A malformed `OTEL_RESOURCE_ATTRIBUTES` or `OTEL_EXPORTER_OTLP_HEADERS` no longer fails every request** when `sdk.resource_attributes` or `sdk.exporter_otlp_headers` is set. The value is ignored with a warning, as the SDK does by itself.
+- **Scheduled tasks that run in the scheduler worker are named `process`, not `redispatch`**, on Symfony 8.2 with `scheduler.use_messenger_routing`. Every scheduled message carries the redispatch stamp there; only one a sender takes is renamed, and its `messaging.operation.name` follows.
+- **A template span an exception cut short carries `error.type`**, as every span with an error status should.
+- **`traceway:doctor`** warns about an `OTEL_SERVICE_NAME` that is still a placeholder such as `%project_name%`, and no longer says `ext-protobuf` is not needed with `http/json`: the SDK serializes that protocol through the protobuf library too, about 30 times slower without the extension. [docs/performance.md](docs/performance.md) has the measurements.
 
 ### CI
 
 - **Symfony 8.2 is tested** on PHP 8.5.
 - **Everything the bundle emits is checked against the semantic conventions** with OpenTelemetry's Weaver (`e2e/conformance`).
 - **The e2e app runs with `traces.kernel` enabled.** The controller span must arrive, and carries `traceway.db.spans_dropped`.
+- **The e2e and conformance jobs also run with `ext-protobuf`**, the serializer most production setups should use.
+- **`e2e/failures.sh`** runs the application where nothing listens for telemetry, against a collector that never answers, and with a malformed `OTEL_RESOURCE_ATTRIBUTES`. It needs no Docker.
+- **The conformance check covers a scheduled task**, and the soak test a kernel that is rebuilt for every request, as Symfony 8.2 does with `FRANKENPHP_RESET_KERNEL`.
+- **`e2e/` is left out of release archives.**
 
 ## [4.2.1] - 2026-12-18
 

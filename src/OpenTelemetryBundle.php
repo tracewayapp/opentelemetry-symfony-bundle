@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle;
 
 use Composer\InstalledVersions;
+use OpenTelemetry\API\Behavior\LogsMessagesTrait;
 use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -24,6 +25,8 @@ use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
 final class OpenTelemetryBundle extends Bundle
 {
+    use LogsMessagesTrait;
+
     /**
      * Composer package name. Used to look up the installed version at runtime
      * for the OTel instrumentation scope's version field (a SHOULD-level
@@ -253,8 +256,14 @@ final class OpenTelemetryBundle extends Bundle
             return;
         }
 
-        /** @var array<string, string> $existing */
-        $existing = Configuration::has($name) ? Configuration::getMap($name) : [];
+        try {
+            /** @var array<string, string> $existing */
+            $existing = Configuration::has($name) ? Configuration::getMap($name) : [];
+        } catch (\Throwable $e) {
+            // The SDK ignores a value it cannot parse; failing here instead would fail every request.
+            self::logWarning(\sprintf('Ignoring %s: %s', $name, $e->getMessage()));
+            $existing = [];
+        }
         $combined = array_replace(array_map(rawurldecode(...), $existing), $values);
 
         $new = [];

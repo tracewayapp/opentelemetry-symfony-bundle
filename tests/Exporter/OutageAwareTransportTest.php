@@ -8,6 +8,7 @@ use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\ErrorFuture;
 use OpenTelemetry\SDK\Registry;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransport;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
@@ -64,12 +65,35 @@ final class OutageAwareTransportTest extends TestCase
 
     public function testARefusedPayloadIsNoOutage(): void
     {
-        $transport = $this->transport(new ErrorFuture(new \RuntimeException('Unauthorized', 401)), 'http://collector:4318/v1/traces', $sent);
+        $transport = $this->transport(new ErrorFuture(new \RuntimeException('Payload too large', 413)), 'http://collector:4318/v1/traces', $sent);
 
         $transport->send('1');
         $transport->send('2');
 
         self::assertSame(2, $sent);
+    }
+
+    #[DataProvider('answersThatWillNotChangeByThemselves')]
+    public function testAnAnswerThatEveryExportWouldGetPausesThem(int $statusCode): void
+    {
+        $transport = $this->transport(new ErrorFuture(new \RuntimeException('Refused', $statusCode)), 'http://collector:4318/v1/traces', $sent);
+
+        $transport->send('1');
+        $transport->send('2');
+
+        self::assertSame(1, $sent, 'Until the token or the endpoint is fixed, the next export fails the same way, and logs it again.');
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function answersThatWillNotChangeByThemselves(): iterable
+    {
+        yield 'wrong or missing token' => [401];
+        yield 'token without access' => [403];
+        yield 'wrong path' => [404];
+        yield 'wrong content type' => [415];
+        yield 'throttled' => [429];
     }
 
     public function testRegisteredFactoryIsUsedByTheSdk(): void

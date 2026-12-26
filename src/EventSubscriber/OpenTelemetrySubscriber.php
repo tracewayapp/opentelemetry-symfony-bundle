@@ -209,7 +209,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         // Keeps the error page out of the template span the exception left open.
-        $data['open']->closeAbandoned();
+        $data['open']->closeAbandoned($throwable);
 
         // Error status is irreversible, so defer the decision until the final status is known:
         // semconv says 4xx on SERVER spans MUST stay unset, and listeners may map any exception to 4xx.

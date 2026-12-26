@@ -328,6 +328,15 @@ final class OpenTelemetryExtensionTest extends TestCase
         self::assertSame([250], $container->getDefinition('open_telemetry.doctrine.span_budget')->getArguments());
     }
 
+    public function testStatementLengthLimitReachesTheMiddleware(): void
+    {
+        $default = $this->buildContainer(['traces' => ['doctrine' => ['enabled' => true]]]);
+        self::assertSame(16384, $default->findDefinition(DoctrineTraceableMiddleware::class)->getArgument('$maxStatementLength'));
+
+        $unlimited = $this->buildContainer(['traces' => ['doctrine' => ['enabled' => true, 'max_statement_length' => 0]]]);
+        self::assertSame(0, $unlimited->findDefinition(DoctrineTraceableMiddleware::class)->getArgument('$maxStatementLength'));
+    }
+
     public function testPsr18AndGuzzleParametersFollowHttpClientConfig(): void
     {
         $container = $this->buildContainer([]);

@@ -15,6 +15,7 @@ final class DbTracingOptions
         public readonly ?DbSpanBudget $spanBudget = null,
         public readonly int $minDurationMs = 0,
         public readonly bool $propagateContext = false,
+        public readonly int $maxStatementLength = 0,
     ) {
     }
 }

@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Tests\DependencyInjection\Compiler;
 use GuzzleHttp\Client as GuzzleClient;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
+use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
@@ -15,6 +16,9 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracing
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\InstrumentedPsr18Client;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestMeter;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\PlainPsr18Client;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\Psr18ClassConsumer;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\Psr18InterfaceConsumer;
+use Traceway\OpenTelemetryBundle\Tests\Fixtures\Psr18SetterConsumer;
 
 final class Psr18ClientTracingPassTest extends TestCase
 {
@@ -107,6 +111,89 @@ final class Psr18ClientTracingPassTest extends TestCase
         self::assertFalse($container->hasDefinition('app.sdk.otel'));
         self::assertTrue($container->hasDefinition('app.psr18.otel'));
         self::assertSame(['app.psr18'], $container->getParameter('open_telemetry.http_client.instrumented.psr18'));
+    }
+
+    public function testLeavesAloneAClientAServiceAsksForByItsClass(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition(PlainPsr18Client::class, new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.consumer', (new Definition(Psr18ClassConsumer::class))->setAutowired(true));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertFalse($container->hasDefinition(PlainPsr18Client::class.'.otel'), 'The consumer would get a decorator that is no PlainPsr18Client, and fail with a TypeError.');
+        self::assertSame([], $container->getParameter('open_telemetry.http_client.instrumented.psr18'));
+        self::assertSame([PlainPsr18Client::class => 'app.consumer'], $container->getParameter('open_telemetry.http_client.skipped.psr18'));
+    }
+
+    public function testLeavesAloneAClientAMethodCallAsksForByItsClass(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition('app.psr18', new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.consumer', (new Definition(Psr18SetterConsumer::class))->addMethodCall('setClient', [new Reference('app.psr18')]));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertFalse($container->hasDefinition('app.psr18.otel'));
+    }
+
+    public function testMethodsTheContainerDoesNotCallAndUnionTypesDoNotCount(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition('app.psr18', new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.consumer', (new Definition(Psr18SetterConsumer::class))->addMethodCall('setAnyClient', [new Reference('app.psr18')]));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertTrue($container->hasDefinition('app.psr18.otel'));
+    }
+
+    public function testAChildDefinitionCountsWithTheClassOfItsParent(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition('app.psr18', new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.abstract_consumer', (new Definition(Psr18ClassConsumer::class))->setAbstract(true));
+        $container->setDefinition('app.consumer', new ChildDefinition('app.abstract_consumer'));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertFalse($container->hasDefinition('app.psr18.otel'));
+        self::assertSame(['app.psr18' => 'app.consumer'], $container->getParameter('open_telemetry.http_client.skipped.psr18'));
+    }
+
+    public function testDefinitionsNothingInstantiatesAreNotLoaded(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition('app.psr18', new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.template', (new Definition('Traceway\\OpenTelemetryBundle\\Tests\\Fixtures\\NeverLoadedConsumer'))->setAbstract(true));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertTrue($container->hasDefinition('app.psr18.otel'));
+        self::assertFalse(class_exists('Traceway\\OpenTelemetryBundle\\Tests\\Fixtures\\NeverLoadedConsumer', false));
+    }
+
+    public function testControllerActionsCountAsInjectionPoints(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition('app.psr18', new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.controller', (new Definition(Psr18SetterConsumer::class))->addTag('controller.service_arguments'));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertFalse($container->hasDefinition('app.psr18.otel'));
+    }
+
+    public function testDecoratesAClientEveryServiceAsksForByTheInterface(): void
+    {
+        $container = $this->container(true);
+        $container->setDefinition(PlainPsr18Client::class, new Definition(PlainPsr18Client::class));
+        $container->setDefinition('app.consumer', (new Definition(Psr18InterfaceConsumer::class))->setArguments([new Reference(PlainPsr18Client::class)]));
+
+        (new Psr18ClientTracingPass())->process($container);
+
+        self::assertTrue($container->hasDefinition(PlainPsr18Client::class.'.otel'));
+        self::assertSame([], $container->getParameter('open_telemetry.http_client.skipped.psr18'));
     }
 
     public function testResolvesParameterizedClassNames(): void

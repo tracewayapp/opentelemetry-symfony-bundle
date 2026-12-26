@@ -31,6 +31,27 @@ final class ServiceNameCheckTest extends TestCase
         self::assertSame('checkout-api', $result->details['value']);
     }
 
+    public function testWarnsAboutAPlaceholderNobodyReplaced(): void
+    {
+        // What the Flex recipe wrote to .env: Flex expands no such placeholder.
+        $result = (new ServiceNameCheck())->run(CheckTestHelper::context([
+            'OTEL_SERVICE_NAME' => '%project_name%',
+        ]));
+
+        self::assertSame(Status::Warning, $result->status);
+        self::assertStringContainsString('%project_name%', $result->message);
+        self::assertNotNull($result->remediation);
+    }
+
+    public function testAPercentSignInANameIsNoPlaceholder(): void
+    {
+        $result = (new ServiceNameCheck())->run(CheckTestHelper::context([
+            'OTEL_SERVICE_NAME' => 'checkout 100%',
+        ]));
+
+        self::assertSame(Status::Ok, $result->status);
+    }
+
     public function testOkWhenSetViaResourceAttributes(): void
     {
         $result = (new ServiceNameCheck())->run(CheckTestHelper::context([

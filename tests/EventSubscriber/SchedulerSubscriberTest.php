@@ -7,10 +7,16 @@ namespace Traceway\OpenTelemetryBundle\Tests\EventSubscriber;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Event\SendMessageToTransportsEvent;
+use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
+use Symfony\Component\Messenger\Stamp\ReceivedStamp;
+use Symfony\Component\Messenger\Stamp\RedispatchStamp;
 use Symfony\Component\Scheduler\Event\FailureEvent;
 use Symfony\Component\Scheduler\Event\PostRunEvent;
 use Symfony\Component\Scheduler\Event\PreRunEvent;
 use Symfony\Component\Scheduler\Generator\MessageContext;
+use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Component\Scheduler\Schedule;
 use Symfony\Component\Scheduler\ScheduleProviderInterface;
 use Symfony\Component\Scheduler\Trigger\PeriodicalTrigger;
@@ -60,6 +66,56 @@ final class SchedulerSubscriberTest extends TestCase
         self::assertSame('2026-05-12T19:00:00+00:00', $attributes['scheduler.triggered_at']);
         self::assertSame('2026-05-12T19:05:00+00:00', $attributes['scheduler.trigger.next_run_at']);
         self::assertArrayNotHasKey('messaging.destination.template', $attributes);
+    }
+
+    public function testATaskThatMayBeRedispatchedButRunsHereIsProcessed(): void
+    {
+        $subscriber = new SchedulerSubscriber('test');
+        $message = new \stdClass();
+        [$preRun, $postRun] = $this->buildEvents($message);
+
+        // What Symfony 8.2 hands the worker for every task of a schedule with use_messenger_routing.
+        $stamps = [new ReceivedStamp('scheduler_default'), new ScheduledStamp($this->buildContext())];
+        if (class_exists(RedispatchStamp::class)) {
+            $stamps[] = new RedispatchStamp();
+        }
+        $subscriber->onMessageReceived(new WorkerMessageReceivedEvent(new Envelope($message, $stamps), 'scheduler_default'));
+        $subscriber->onPreRun($preRun);
+        $subscriber->onPostRun($postRun);
+
+        self::assertSame('process stdClass', $this->exporter->getSpans()[0]->getName());
+    }
+
+    public function testATaskASenderTakesIsRedispatched(): void
+    {
+        $subscriber = new SchedulerSubscriber('test');
+        $message = new \stdClass();
+        [$preRun, $postRun] = $this->buildEvents($message);
+        $envelope = new Envelope($message, [new ReceivedStamp('scheduler_default'), new ScheduledStamp($this->buildContext())]);
+
+        $subscriber->onMessageReceived(new WorkerMessageReceivedEvent($envelope, 'scheduler_default'));
+        $subscriber->onPreRun($preRun);
+        $subscriber->onSendToTransports(new SendMessageToTransportsEvent($envelope, []));
+        $subscriber->onPostRun($postRun);
+
+        $span = $this->exporter->getSpans()[0];
+        self::assertSame('redispatch stdClass', $span->getName());
+        self::assertSame('redispatch', $span->getAttributes()->get('messaging.operation.name'), 'The name of a messaging span starts with its operation name.');
+        self::assertSame('process', $span->getAttributes()->get('messaging.operation.type'));
+    }
+
+    public function testAMessageTheTaskDispatchesItselfDoesNotRenameTheRun(): void
+    {
+        $subscriber = new SchedulerSubscriber('test');
+        $message = new \stdClass();
+        [$preRun, $postRun] = $this->buildEvents($message);
+
+        $subscriber->onPreRun($preRun);
+        $subscriber->onSendToTransports(new SendMessageToTransportsEvent(new Envelope(new \ArrayObject()), []));
+        $subscriber->onSendToTransports(new SendMessageToTransportsEvent(new Envelope($message), []));
+        $subscriber->onPostRun($postRun);
+
+        self::assertSame('process stdClass', $this->exporter->getSpans()[0]->getName());
     }
 
     public function testNullNextTriggerAtOmitsAttribute(): void

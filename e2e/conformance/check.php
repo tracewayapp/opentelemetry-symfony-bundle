@@ -20,7 +20,7 @@ const DEPRECATED_ATTRIBUTES = [
 const EXPECTED_SPANS = [
     'GET /checkout/{id}', 'GET /fail', 'GET /stream', 'GET', 'POST', 'checkout', 'cache.get', 'cache.delete', 'cache.invalidate_tags',
     'INSERT users', 'SELECT users users', 'BEGIN shop', 'SELECT missing', 'twig.render page', 'twig.render part',
-    'create', 'send', 'send Order', 'process Order', 'app:import',
+    'create', 'send', 'send Order', 'process Order', 'process Cleanup', 'app:import',
 ];
 
 const EXPECTED_METRICS = [
@@ -42,7 +42,7 @@ $visit = static function (mixed $node, array $path) use (&$visit, &$problems, &$
     foreach ($node['live_check_result']['all_advice'] ?? [] as $advice) {
         $attribute = $advice['context']['attribute_key'] ?? null;
         $isExplained = match ($advice['id']) {
-            'missing_attribute' => in_array($attribute, OWN_ATTRIBUTES, true) || str_starts_with((string) $attribute, 'traceway.'),
+            'missing_attribute' => in_array($attribute, OWN_ATTRIBUTES, true) || 1 === preg_match('/^(?:traceway|scheduler)\./', (string) $attribute),
             'deprecated' => in_array($attribute, DEPRECATED_ATTRIBUTES, true),
             default => false,
         };

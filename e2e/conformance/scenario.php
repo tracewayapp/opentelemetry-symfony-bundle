@@ -59,6 +59,9 @@ $dispatcher = $container->get('conformance.event_dispatcher');
 $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(2));
 (new Worker(['async' => $container->get('conformance.messenger.transport.async')], $bus, $dispatcher))->run(['sleep' => 0, 'time_limit' => 5]);
 
+// The schedule is due every second; the listener above stops this worker after two runs.
+(new Worker(['scheduler_default' => $container->get('conformance.messenger.transport.scheduler_default')], $bus, $dispatcher))->run(['sleep' => 100_000, 'time_limit' => 10]);
+
 $application = new Application($kernel);
 $application->setAutoExit(false);
 $application->run(new ArrayInput(['command' => 'app:import']), new NullOutput());

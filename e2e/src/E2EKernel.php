@@ -17,6 +17,9 @@ final class E2EKernel extends BaseKernel
 {
     use MicroKernelTrait;
 
+    /** The kernel environment that has the bundle's sdk section configured. */
+    public const PROTECTED = 'protected';
+
     public function registerBundles(): iterable
     {
         yield new FrameworkBundle();
@@ -39,6 +42,8 @@ final class E2EKernel extends BaseKernel
                 'doctrine' => ['max_spans_per_trace' => HelloController::MAX_DB_SPANS],
                 'kernel' => ['enabled' => true],
             ],
+            // What DEPLOYMENT.md recommends; failures.php runs with it and without it.
+            'sdk' => self::PROTECTED === $this->environment ? ['outage_protection' => ['enabled' => true], 'resource_attributes' => ['service.version' => '1.0']] : [],
         ]);
 
         $container->services()
@@ -46,11 +51,15 @@ final class E2EKernel extends BaseKernel
             ->set(HelloController::class)
             ->autowire()
             ->arg('$guzzle', service('e2e.guzzle'))
+            ->tag('controller.service_arguments')
+            ->set(PingController::class)
+            ->autowire()
             ->tag('controller.service_arguments');
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void
     {
         $routes->add('hello', '/hello/{name}')->controller(HelloController::class);
+        $routes->add('ping', '/ping')->controller(PingController::class);
     }
 }

@@ -8,7 +8,7 @@ Traceway Doctor
 ═══════════════
 
 Runtime
-  ○ protocol is http/json; ext-protobuf not required
+  ℹ ext-protobuf not loaded: every export is serialized in PHP, http/json included, about 30 times slower than with the extension (pecl install protobuf)
   ✓ ext-opentelemetry not loaded (no conflict risk)
   ✓ ext-opentelemetry not loaded, so no contrib auto-instrumentation can run
 
@@ -29,7 +29,7 @@ Bundle configuration
 Connectivity
   ✓ OTLP endpoint accepts exports (HTTP 200, 7ms)
 
-Results: 10 ok, 0 warning, 0 error, 3 skipped, 1 info
+Results: 10 ok, 0 warning, 0 error, 2 skipped, 2 info
 ```
 
 The command is also discoverable in the `debug:` namespace as `debug:traceway`.

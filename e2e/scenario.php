@@ -13,6 +13,8 @@ $env = [
     'OTEL_EXPORTER_OTLP_ENDPOINT' => 'http://127.0.0.1:4318',
 ];
 foreach ($env as $name => $value) {
+    // failures.php runs this scenario with other values.
+    $value = false !== getenv($name) ? getenv($name) : $value;
     $_SERVER[$name] = $_ENV[$name] = $value;
     putenv($name.'='.$value);
 }
@@ -22,9 +24,9 @@ require __DIR__.'/vendor/autoload.php';
 use Symfony\Component\HttpFoundation\Request;
 use Traceway\OpenTelemetryBundle\E2E\E2EKernel;
 
-$kernel = new E2EKernel('prod', false);
+$kernel = new E2EKernel(getenv('E2E_KERNEL_ENV') ?: 'prod', false);
 
-$request = Request::create('http://localhost/hello/world');
+$request = Request::create('http://localhost'.($argv[1] ?? '/hello/world'));
 $response = $kernel->handle($request);
 $kernel->terminate($request, $response);
 

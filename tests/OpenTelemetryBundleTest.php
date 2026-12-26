@@ -476,6 +476,37 @@ final class OpenTelemetryBundleTest extends TestCase
         self::assertSame(['other-config-value' => 'abc', 'custom.header' => 'custom.abc', 'Authorization' => 'api-key'], Configuration::getMap(Variables::OTEL_EXPORTER_OTLP_HEADERS));
     }
 
+    public function testAMalformedVariableIsIgnoredAsTheSdkDoesInsteadOfFailingTheBoot(): void
+    {
+        $_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES] = 'garbage,=,x==y';
+        $_SERVER[Variables::OTEL_EXPORTER_OTLP_HEADERS] = 'no-separator';
+
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.sdk.config', [
+            'enabled' => true,
+            'autoload_enabled' => false,
+            'use_putenv' => false,
+            'resource_attributes' => ['service.version' => '1.0'],
+            'exporter_otlp_headers' => ['Authorization' => 'api-key'],
+        ]);
+
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer($container);
+
+        $errorLog = (string) \ini_get('error_log');
+        ini_set('error_log', $logFile = tempnam(sys_get_temp_dir(), 'otel_bundle_'));
+        try {
+            $bundle->boot();
+        } finally {
+            ini_set('error_log', $errorLog);
+        }
+
+        self::assertSame(['service.version' => '1.0'], Configuration::getMap(Variables::OTEL_RESOURCE_ATTRIBUTES));
+        self::assertSame(['Authorization' => 'api-key'], Configuration::getMap(Variables::OTEL_EXPORTER_OTLP_HEADERS));
+        self::assertStringContainsString('Ignoring OTEL_RESOURCE_ATTRIBUTES', (string) file_get_contents($logFile));
+        unlink($logFile);
+    }
+
     public function testMergeEnvVariablePercentEncodesReservedCharacters(): void
     {
         $container = new ContainerBuilder();

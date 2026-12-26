@@ -75,6 +75,29 @@ final class OpenSpanTest extends TestCase
         $request->end();
     }
 
+    public function testAnAbandonedSpanFailsWithTheExceptionThatSkippedItsEnd(): void
+    {
+        $request = OpenSpan::activate($this, $this->span('request'));
+        OpenSpan::activate($this, $this->span('template'), abandonedMessage: 'did not complete');
+
+        $request->closeAbandoned(new \DomainException('boom'));
+
+        $template = $this->exporter->getSpans()[0];
+        self::assertSame(StatusCode::STATUS_ERROR, $template->getStatus()->getCode());
+        self::assertSame('DomainException', $template->getAttributes()->get('error.type'));
+        $request->end();
+    }
+
+    public function testAnAbandonedSpanFailsWithOtherWhenNoExceptionIsKnown(): void
+    {
+        $request = OpenSpan::activate($this, $this->span('request'));
+        OpenSpan::activate($this, $this->span('template'), abandonedMessage: 'did not complete');
+
+        $request->end();
+
+        self::assertSame('_OTHER', $this->exporter->getSpans()[0]->getAttributes()->get('error.type'), 'Semantic conventions ask for error.type on every span that fails.');
+    }
+
     public function testDrainOnlyEndsTheOwnersSpans(): void
     {
         $other = new \stdClass();

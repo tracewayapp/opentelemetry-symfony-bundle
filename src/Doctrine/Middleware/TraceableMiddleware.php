@@ -23,6 +23,7 @@ final class TraceableMiddleware implements Middleware
         private readonly bool $sanitizeStatements = false,
         private readonly int $minDurationMs = 0,
         private readonly bool $propagateContext = false,
+        private readonly int $maxStatementLength = 0,
     ) {
         $this->spanBudget = $spanBudget ?? ($maxSpansPerTrace > 0 ? new DbSpanBudget($maxSpansPerTrace) : null);
     }
@@ -38,6 +39,7 @@ final class TraceableMiddleware implements Middleware
             $this->sanitizeStatements,
             $this->minDurationMs,
             $this->propagateContext,
+            $this->maxStatementLength,
         );
     }
 }

@@ -18,6 +18,9 @@ final class HttpClientInstrumentationCheck implements CheckInterface
 {
     public const PARAMETER_PREFIX = 'open_telemetry.http_client.instrumented.';
 
+    /** PSR-18 client service id => the service that type-hints its class, which is why it was left undecorated. */
+    public const SKIPPED_PSR18_PARAMETER = 'open_telemetry.http_client.skipped.psr18';
+
     private const FAMILIES = [
         'symfony' => 'Symfony HttpClient',
         'psr18' => 'PSR-18',
@@ -56,6 +59,14 @@ final class HttpClientInstrumentationCheck implements CheckInterface
 
         if ([] === $families) {
             return CheckResult::skipped($this->name(), 'traces.http_client is disabled');
+        }
+
+        $skipped = $context->param(self::SKIPPED_PSR18_PARAMETER, []);
+        foreach (\is_array($skipped) ? $skipped : [] as $id => $consumer) {
+            if (\is_string($consumer)) {
+                $families[] = \sprintf('PSR-18 client %s is not decorated: %s type-hints its class, not Psr\\Http\\Client\\ClientInterface', $id, $consumer);
+                $details['skipped'][$id] = $consumer;
+            }
         }
 
         $excluded = $context->param('open_telemetry.http_client.excluded_services', []);

@@ -10,7 +10,7 @@
 
 The bundle is pure PHP and does not use `ext-opentelemetry`. That extension only powers the `opentelemetry-php-contrib` auto-instrumentation packages, which record every span twice when they run next to the bundle (see [docs/doctor.md](docs/doctor.md)).
 
-`ext-protobuf` is optional but strongly recommended with the `http/protobuf` protocol used below: without it the SDK falls back to a slower pure-PHP encoder.
+`ext-protobuf` is optional but strongly recommended: without it the SDK serializes every export in PHP, `http/json` included, about 30 times slower (see [docs/performance.md](docs/performance.md)).
 
 ```bash
 pecl install protobuf
@@ -64,7 +64,7 @@ OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <YOUR_TOKEN>"
 
 **Important notes:**
 
-- Traceway accepts `http/json` and `http/protobuf`. Use `http/protobuf` only with the `ext-protobuf` extension: the pure-PHP encoder is slower than `json_encode()`.
+- Traceway accepts `http/json` and `http/protobuf`. Use `http/protobuf` with the `ext-protobuf` extension, where it is the faster of the two; without the extension `http/json` is.
 - `OTEL_PHP_AUTOLOAD_ENABLED` works here too: the SDK looks for it before Symfony reads `.env`, so the bundle starts the SDK at boot instead. Step 3 is still the better place, because spans can then be created before the kernel boots.
 - Set `OTEL_EXPORTER_OTLP_TIMEOUT=1000` and enable `open_telemetry.sdk.outage_protection`, so an unreachable backend does not hold your PHP workers. See [When the collector is down](docs/configuration.md#when-the-collector-is-down).
 

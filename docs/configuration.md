@@ -56,6 +56,7 @@ open_telemetry:
                                               # a long-running command's own span does not count as a parent, so worker poll queries stay suppressed
             min_duration_ms: 0                # e.g. 5 = only statements this slow, and failed ones, get a span; all are counted on the request span
             propagate_context: false          # true = trace context as a comment in every statement, see "Naming the trace in the database" below
+            max_statement_length: 16384       # bytes of db.query.text kept per statement, with record_statements; longer ones are cut; 0 = no limit
             max_spans_per_trace: 0            # e.g. 200 = after 200 DB spans in one trace further statements run untraced and the parent span gets traceway.db.spans_dropped
 
         cache:
@@ -63,6 +64,7 @@ open_telemetry:
             excluded_pools: []                # e.g. [cache.system, cache.validator, cache.serializer]
             only_with_parent: true            # false = also outside a request, command or message, incl. a worker polling its schedule
             min_duration_ms: 0                # e.g. 5 = only operations this slow, and failed ones, get a span; hits and misses are counted on the request span
+                                              # with it a span is created once the operation is over, so what a miss ran is beside it, not below it
 
         propagator: w3c                       # w3c (default) | xray | w3c+xray — see [AWS X-Ray](aws-xray.md)
         id_generator: default                 # default | xray — see [AWS X-Ray](aws-xray.md)
@@ -201,7 +203,7 @@ Run `bin/console traceway:doctor` after installing — it will warn if `grpc` is
 
 ## When the collector is down
 
-PHP exports from the process that served the request. A collector that refuses connections costs milliseconds, but one that does not answer, because of a firewall or a hung host, costs `OTEL_EXPORTER_OTLP_TIMEOUT` (10 s) four times, since the SDK retries three times: 40 seconds during which a PHP-FPM worker serves nobody.
+PHP exports from the process that served the request. A collector that refuses connections costs milliseconds, but one that does not answer, because of a firewall or a hung host, costs `OTEL_EXPORTER_OTLP_TIMEOUT` (10 s) for every signal of every request, during which a PHP-FPM worker serves nobody. SDK releases that retry regardless of the time used (1.15 does, 1.21 does not) wait four times as long: 40 seconds.
 
 ```yaml
 open_telemetry:
@@ -210,7 +212,7 @@ open_telemetry:
             enabled: true
 ```
 
-The first export that fails then pauses all exports to that collector for `cooldown` seconds, for every PHP process of the application, and telemetry produced meanwhile is dropped. Set `OTEL_EXPORTER_OTLP_TIMEOUT=1000` as well, so the attempt that finds out is short. A 4xx answer pauses nothing: the collector is up and refuses the payload. Applies to `http/json` and `http/protobuf`, not to `grpc`. After the cooldown, one process finds out whether the collector is back while the others go on dropping. The state is a file in the kernel's cache directory, or in the system's temporary directory when that one is read-only.
+The first export that fails then pauses all exports to that collector for `cooldown` seconds, for every PHP process of the application, and telemetry produced meanwhile is dropped. Set `OTEL_EXPORTER_OTLP_TIMEOUT=1000` as well, so the attempt that finds out is short. A collector that refuses one payload (400, 413 or 422) pauses nothing: it is up. Any other failure pauses, a 401, 403 or 404 included: until the token or the endpoint is fixed, every export would fail the same way and log it. Applies to `http/json` and `http/protobuf`, not to `grpc`. After the cooldown, one process finds out whether the collector is back while the others go on dropping. The state is a file in the kernel's cache directory, or in the system's temporary directory when that one is read-only.
 
 ## Request details
 
@@ -291,6 +293,7 @@ Telemetry is copied to another system, so the bundle records little that is pers
 - **Clients can choose their trace.** A `traceparent` header is honoured as W3C asks, including one that says "not sampled". Drop the header at your edge, or use a sampler that is not parent-based, where that matters.
 - **Exception messages are recorded.** URLs in them, in log messages and in log context are redacted like `url.full`, and so are the arguments of a failed `RunCommandMessage` or `RunProcessMessage`. Values a database puts into its own errors are not: PostgreSQL names the duplicate key, for example.
 - **`record_client_ip: false`** also leaves out `network.peer.address`, which is the client's address when no proxy is in front.
+- **A malformed `tracestate` header ends up in PHP's error log.** The SDK continues the trace and writes a warning that quotes the header, for every such request. `OTEL_LOG_LEVEL=error` silences it, and so does dropping the header at your edge.
 
 ## Keeping telemetry volume down
 
@@ -313,7 +316,7 @@ A few defaults exist because they are the difference between a few MB and a few 
 `traces.http_client` covers three client families with one set of attributes, exclusions and the same W3C propagation:
 
 - **Symfony HttpClient**: the `http_client` service and every scoped client are decorated.
-- **PSR-18**: a service whose class implements only `Psr\Http\Client\ClientInterface` (and optionally `ResetInterface`) is decorated with `InstrumentedPsr18Client`, which covers an SDK's own client or one declared as the interface and built by discovery. A client implementing anything more is left alone, because the decorator replaces the service and would hide those interfaces from consumers. That rule skips Symfony's `Psr18Client` (also a PSR-17 factory), php-http adapters (also HTTPlug clients) and Guzzle; their requests are still traced, by the Symfony HttpClient decorator and the Guzzle middleware underneath. When a decorated PSR-18 client wraps a traced Symfony HttpClient, the inner decorator steps aside, so each request is one span.
+- **PSR-18**: a service whose class implements only `Psr\Http\Client\ClientInterface` (and optionally `ResetInterface`) is decorated with `InstrumentedPsr18Client`, which covers an SDK's own client or one declared as the interface and built by discovery. A client implementing anything more is left alone, because the decorator replaces the service and would hide those interfaces from consumers. So is a client that another service type-hints by its class rather than by the interface, since that service would no longer get what it asks for: type-hint `ClientInterface` to have it traced (`traceway:doctor` lists the clients left alone). That rule skips Symfony's `Psr18Client` (also a PSR-17 factory), php-http adapters (also HTTPlug clients) and Guzzle; their requests are still traced, by the Symfony HttpClient decorator and the Guzzle middleware underneath. When a decorated PSR-18 client wraps a traced Symfony HttpClient, the inner decorator steps aside, so each request is one span.
 - **Guzzle**: every `GuzzleHttp\Client` service that does not pass its own `handler` gets a handler stack with the tracing middleware. A client that builds its own stack pushes the middleware service itself:
 
 ```php

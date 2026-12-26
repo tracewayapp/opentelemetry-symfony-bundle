@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Tests\Cache;
 
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\Context\Context;
 use PHPUnit\Framework\TestCase;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
@@ -758,6 +760,62 @@ final class TraceableCachePoolTest extends TestCase
         self::assertCount(1, $this->exporter->getSpans());
         self::assertSame(1, $this->exporter->getSpans()[0]->getAttributes()->get('traceway.cache.misses'));
         self::assertSame(2, $this->exporter->getSpans()[0]->getAttributes()->get('traceway.cache.hits'));
+    }
+
+    public function testWhatAMissRunsIsBelowTheCacheSpan(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app');
+        $tracer = Globals::tracerProvider()->getTracer('test');
+        $request = $tracer->spanBuilder('GET /')->startSpan();
+        $open = OpenSpan::activate($this, $request, MainSpan::contextFor($request));
+
+        $pool->get('key', static function () use ($tracer): string {
+            $tracer->spanBuilder('SELECT orders')->startSpan()->end();
+
+            return 'value';
+        });
+        self::assertSame($request->getContext()->getSpanId(), Span::getCurrent()->getContext()->getSpanId(), 'The cache span is no longer active once the read is over.');
+        $open->end();
+
+        [$query, $cache] = $this->exporter->getSpans();
+        self::assertSame('cache.get', $cache->getName());
+        self::assertSame($cache->getSpanId(), $query->getParentSpanId(), 'The query of a miss is part of the cache read.');
+        self::assertSame($request->getContext()->getSpanId(), $cache->getParentSpanId());
+        self::assertFalse($cache->getAttributes()->get('cache.hit'));
+    }
+
+    public function testACallbackThatThrowsLeavesNoScopeBehind(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app');
+
+        try {
+            $pool->get('key', static fn () => throw new \DomainException('no value'));
+            self::fail('The exception of the callback should reach the caller.');
+        } catch (\DomainException) {
+        }
+
+        self::assertNull(Context::storage()->scope());
+        self::assertSame(StatusCode::STATUS_ERROR, $this->exporter->getSpans()[0]->getStatus()->getCode());
+    }
+
+    public function testWithAMinimumDurationTheSpanIsCreatedOnceTheReadIsOver(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app', minDurationMs: 1);
+        $tracer = Globals::tracerProvider()->getTracer('test');
+        $request = $tracer->spanBuilder('GET /')->startSpan();
+        $open = OpenSpan::activate($this, $request, MainSpan::contextFor($request));
+
+        $pool->get('key', static function () use ($tracer): string {
+            usleep(2000);
+            $tracer->spanBuilder('SELECT orders')->startSpan()->end();
+
+            return 'value';
+        });
+        $open->end();
+
+        [$query, $cache] = $this->exporter->getSpans();
+        self::assertSame('cache.get', $cache->getName());
+        self::assertSame($request->getContext()->getSpanId(), $query->getParentSpanId(), 'Whether the read gets a span is only known afterwards, so it cannot be a parent.');
     }
 
     public function testPollingOutsideAUnitOfWorkIsNotTraced(): void

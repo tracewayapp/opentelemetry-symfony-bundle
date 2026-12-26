@@ -30,6 +30,7 @@ final class DbSpanBuilder
         ?string $serverAddress,
         ?int $serverPort,
         bool $sanitizeStatements = false,
+        int $maxStatementLength = 0,
     ): SpanBuilderInterface {
         $summary = SqlSummary::of($sql, $dbSystem);
         $spanName = $summary->name($dbName, $dbSystem);
@@ -56,7 +57,9 @@ final class DbSpanBuilder
         }
 
         if ($recordStatements) {
-            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $sanitizeStatements ? SqlSummary::maskLiterals($sql, $dbSystem) : $sql);
+            $text = $sanitizeStatements ? SqlSummary::maskLiterals($sql, $dbSystem) : $sql;
+            // A bulk INSERT or a long IN list would otherwise be megabytes on one span.
+            $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $maxStatementLength > 0 && \strlen($text) > $maxStatementLength ? mb_strcut($text, 0, $maxStatementLength, 'UTF-8').'…' : $text);
         }
 
         if (null !== $serverAddress) {
@@ -80,9 +83,10 @@ final class DbSpanBuilder
         ?int $serverPort,
         bool $sanitizeStatements = false,
         ?int $startTimestamp = null,
+        int $maxStatementLength = 0,
     ): SpanInterface {
         try {
-            $builder = self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort, $sanitizeStatements);
+            $builder = self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort, $sanitizeStatements, $maxStatementLength);
             if (null !== $startTimestamp) {
                 $builder->setStartTimestamp($startTimestamp);
             }

@@ -33,7 +33,7 @@ final class ScheduledRun
             && self::isScheduleTransport($envelope->last(ReceivedStamp::class)?->getTransportName(), $scheduled->messageContext->name);
     }
 
-    /** Since Symfony 8.2 a worker passes a redispatched schedule on with the envelope it received. */
+    /** True for every message of a schedule with messenger routing (Symfony 8.2): whether a sender takes it is known when it is sent. */
     public static function isForwarded(Envelope $envelope): bool
     {
         return isset($envelope->all()[self::REDISPATCH_STAMP]);

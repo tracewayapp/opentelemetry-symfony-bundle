@@ -20,6 +20,9 @@ use OpenTelemetry\SDK\Common\Future\FutureInterface;
  */
 final class OutageAwareTransport implements TransportInterface
 {
+    /** Bad request, payload too large, unprocessable content. */
+    private const PAYLOAD_REFUSED = [400, 413, 422];
+
     /** @param TransportInterface<CONTENT_TYPE> $transport */
     public function __construct(
         private readonly TransportInterface $transport,
@@ -47,8 +50,8 @@ final class OutageAwareTransport implements TransportInterface
             $future->await();
             $this->marker->clear();
         } catch (\Throwable $e) {
-            // The collector answered with a 4xx: it is up, and refuses this payload.
-            $e->getCode() >= 400 && $e->getCode() < 500 ? $this->marker->clear() : $this->marker->activate();
+            // A wrong token or path fails the next export too, so only a refusal of this one payload counts as the collector being up.
+            \in_array($e->getCode(), self::PAYLOAD_REFUSED, true) ? $this->marker->clear() : $this->marker->activate();
         }
 
         return $future;

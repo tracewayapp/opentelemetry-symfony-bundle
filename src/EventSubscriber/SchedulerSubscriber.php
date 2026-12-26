@@ -6,11 +6,13 @@ namespace Traceway\OpenTelemetryBundle\EventSubscriber;
 
 use OpenTelemetry\API\Trace\SpanKind;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\Messenger\Event\SendMessageToTransportsEvent;
 use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
 use Symfony\Component\Messenger\Message\RedispatchMessage;
 use Symfony\Component\Scheduler\Event\FailureEvent;
 use Symfony\Component\Scheduler\Event\PostRunEvent;
 use Symfony\Component\Scheduler\Event\PreRunEvent;
+use Symfony\Component\Scheduler\Messenger\ScheduledStamp;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -32,7 +34,7 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
  * {@see \Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware} would
  * otherwise emit parallel generic PRODUCER and CONSUMER spans. That middleware
  * suppresses its own spans when the envelope carries a Symfony
- * {@see \Symfony\Component\Scheduler\Messenger\ScheduledStamp}, letting this
+ * {@see ScheduledStamp}, letting this
  * subscriber own the canonical span regardless of transport naming.
  *
  * Cancellation: {@see PreRunEvent::shouldCancel(true)} can be set by any
@@ -45,13 +47,13 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
 {
     use TracerAwareTrait;
 
+    private const REDISPATCH = 'redispatch';
+
     /** @var \SplObjectStorage<object, OpenSpan> */
     private \SplObjectStorage $spans;
 
     /** Transport the message being handled came from; null outside a worker. */
     private ?string $receiverName = null;
-
-    private bool $isForwarded = false;
 
     public function __construct(
         private readonly string $tracerName = 'opentelemetry-symfony',
@@ -73,13 +75,27 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             FailureEvent::class => [['onFailure', 0]],
             // Ahead of Scheduler's own listener, which dispatches the events above from this one.
             WorkerMessageReceivedEvent::class => [['onMessageReceived', 256]],
+            SendMessageToTransportsEvent::class => [['onSendToTransports', 0]],
         ];
     }
 
     public function onMessageReceived(WorkerMessageReceivedEvent $event): void
     {
         $this->receiverName = $event->getReceiverName();
-        $this->isForwarded = ScheduledRun::isForwarded($event->getEnvelope());
+    }
+
+    /** Since Symfony 8.2 every scheduled message may be redispatched; only one a sender takes actually is. */
+    public function onSendToTransports(SendMessageToTransportsEvent $event): void
+    {
+        $envelope = $event->getEnvelope();
+        $message = $envelope->getMessage();
+        if (null === $envelope->last(ScheduledStamp::class) || !$this->spans->offsetExists($message)) {
+            return;
+        }
+
+        $this->spans[$message]->span
+            ->updateName(self::REDISPATCH.' '.ScheduledRun::taskName($message))
+            ->setAttribute('messaging.operation.name', self::REDISPATCH);
     }
 
     public function onPreRun(PreRunEvent $event): void
@@ -102,12 +118,15 @@ final class SchedulerSubscriber implements EventSubscriberInterface, ResetInterf
             $this->spans[$message]->end();
         }
 
+        // The span name starts with the operation name, as the messaging conventions ask.
+        $operation = $message instanceof RedispatchMessage ? self::REDISPATCH : 'process';
+
         $builder = $this->getTracer()
-            ->spanBuilder(\sprintf('%s %s', $this->isForwarded || $message instanceof RedispatchMessage ? 'redispatch' : 'process', ScheduledRun::taskName($message)))
+            ->spanBuilder(\sprintf('%s %s', $operation, ScheduledRun::taskName($message)))
             ->setSpanKind(SpanKind::KIND_CONSUMER)
             ->setAttribute('messaging.system', 'symfony_scheduler')
             ->setAttribute('messaging.system.name', 'symfony_scheduler')
-            ->setAttribute('messaging.operation.name', 'process')
+            ->setAttribute('messaging.operation.name', $operation)
             ->setAttribute('messaging.operation.type', 'process')
             ->setAttribute('messaging.message.id', $context->id)
             ->setAttribute('messaging.message.class', $messageClass)

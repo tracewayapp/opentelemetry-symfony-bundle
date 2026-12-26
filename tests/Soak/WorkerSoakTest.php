@@ -80,14 +80,27 @@ final class WorkerSoakTest extends TestCase
 
     public function testEveryOperationIsRecordedOnceAndMemoryStaysFlat(): void
     {
+        $this->serve(rebuildKernel: false);
+    }
+
+    /** What Symfony's FrankenPhpWorkerRunner does with FRANKENPHP_RESET_KERNEL: a new container for every request. */
+    public function testAKernelRebuiltForEveryRequestLeavesNothingBehind(): void
+    {
+        $this->serve(rebuildKernel: true);
+    }
+
+    private function serve(bool $rebuildKernel): void
+    {
         $this->kernel = new SoakKernel($this->dir);
-        $this->kernel->boot();
-        $container = $this->kernel->getContainer();
-        $controller = $this->controller($container, $this->connection($container), $this->twig($container));
+        $controller = null;
 
         $memory = [];
         $metricTotals = [];
         for ($i = 1; $i <= self::WARMUP + self::MEASURED; ++$i) {
+            $this->kernel->boot();
+            $container = $this->kernel->getContainer();
+            $controller ??= $this->controller($container, $this->connection($container), $this->twig($container));
+
             $request = Request::create('/items/'.$i);
             $request->attributes->set('_controller', $controller);
             $request->attributes->set('_route', 'items_show');
@@ -119,6 +132,12 @@ final class WorkerSoakTest extends TestCase
             } else {
                 $this->metricReader->collect();
                 $this->metricExporter->collect(true);
+            }
+
+            if ($rebuildKernel) {
+                $controller = $request = $response = $container = null;
+                $this->kernel->shutdown();
+                $this->kernel = clone $this->kernel;
             }
 
             if ($i >= self::WARMUP && 0 === ($i - self::WARMUP) % (self::MEASURED / 2)) {

@@ -11,13 +11,14 @@ use Traceway\OpenTelemetryBundle\Tests\Command\Doctor\Support\CheckTestHelper;
 
 final class ProtobufExtensionCheckTest extends TestCase
 {
-    public function testSkippedWhenProtocolIsHttpJson(): void
+    public function testHttpJsonGainsFromTheExtensionToo(): void
     {
         $result = (new ProtobufExtensionCheck())->run(
             CheckTestHelper::context(['OTEL_EXPORTER_OTLP_PROTOCOL' => 'http/json']),
         );
 
-        self::assertSame(Status::Skipped, $result->status);
+        // The SDK serializes http/json through the protobuf library, so the check is never skipped.
+        self::assertSame(\extension_loaded('protobuf') ? Status::Ok : Status::Info, $result->status);
         self::assertStringContainsString('http/json', $result->message);
     }
 
@@ -49,6 +50,7 @@ final class ProtobufExtensionCheckTest extends TestCase
             'OTEL_EXPORTER_OTLP_TRACES_PROTOCOL' => 'http/json',
         ]));
 
-        self::assertSame(Status::Skipped, $result->status);
+        self::assertNotSame(Status::Warning, $result->status, 'http/json is the right protocol without the extension.');
+        self::assertStringContainsString('http/json', $result->message);
     }
 }

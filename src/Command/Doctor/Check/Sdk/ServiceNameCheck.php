@@ -29,6 +29,15 @@ final class ServiceNameCheck implements SdkEnvironmentCheckInterface
     public function run(CheckContext $context): CheckResult
     {
         $serviceName = $context->env->get('OTEL_SERVICE_NAME');
+        if (null !== $serviceName && 1 === preg_match('/^%[\w.() -]+%$/', $serviceName)) {
+            return CheckResult::warning(
+                $this->name(),
+                \sprintf('OTEL_SERVICE_NAME is the placeholder "%s"', $serviceName),
+                'Replace it with the name of your application (e.g. OTEL_SERVICE_NAME=checkout-api): every application that keeps the placeholder reports under the same name.',
+                ['value' => $serviceName, 'source' => 'OTEL_SERVICE_NAME'],
+            );
+        }
+
         if (null !== $serviceName) {
             return CheckResult::ok(
                 $this->name(),

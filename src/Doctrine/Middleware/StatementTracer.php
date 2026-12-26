@@ -145,6 +145,7 @@ final class StatementTracer
             $this->serverPort,
             $this->options->sanitizeStatements,
             $startTimestamp,
+            $this->options->maxStatementLength,
         );
     }
 

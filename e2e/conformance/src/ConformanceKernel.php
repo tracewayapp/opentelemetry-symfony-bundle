@@ -56,6 +56,8 @@ final class ConformanceKernel extends Kernel
         $services = $container->services();
         $services->set(OrderHandler::class)->tag('messenger.message_handler');
         $services->set(ImportCommand::class)->tag('console.command');
+        $services->set(CleanupHandler::class)->tag('messenger.message_handler');
+        $services->set(CleanupSchedule::class)->tag('scheduler.schedule_provider', ['name' => 'default']);
         $services->set(Client::class);
         $services->set(Connection::class)
             ->factory([DatabaseFactory::class, 'create'])
@@ -78,7 +80,7 @@ final class ConformanceKernel extends Kernel
             ])
             ->tag('controller.service_arguments')
             ->public();
-        foreach (['messenger.transport.async', 'messenger.default_bus', 'event_dispatcher'] as $id) {
+        foreach (['messenger.transport.async', 'messenger.transport.scheduler_default', 'messenger.default_bus', 'event_dispatcher'] as $id) {
             $services->alias('conformance.'.$id, $id)->public();
         }
     }

@@ -11,6 +11,7 @@ use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\Context\ContextKeyInterface;
 use OpenTelemetry\Context\ScopeInterface;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
+use Traceway\OpenTelemetryBundle\Util\ErrorTypeResolver;
 use Traceway\OpenTelemetryBundle\Util\MemoryLimit;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
@@ -118,10 +119,10 @@ final class OpenSpan
     }
 
     /** Closes the spans opened inside this one that can only still be active because an exception skipped their end. */
-    public function closeAbandoned(): void
+    public function closeAbandoned(?\Throwable $cause = null): void
     {
         if (null !== $this->scope) {
-            $this->closeInside(true);
+            $this->closeInside(true, $cause);
         }
     }
 
@@ -195,7 +196,7 @@ final class OpenSpan
         return null === $fiber ? null : \WeakReference::create($fiber);
     }
 
-    private function closeInside(bool $abandonedOnly): void
+    private function closeInside(bool $abandonedOnly, ?\Throwable $cause = null): void
     {
         foreach (array_reverse(self::$open) as $open) {
             if ($open === $this) {
@@ -205,6 +206,7 @@ final class OpenSpan
                 continue;
             }
             if (null !== $open->abandonedMessage) {
+                $open->span->setAttribute(ErrorAttributes::ERROR_TYPE, null === $cause ? ErrorAttributes::ERROR_TYPE_VALUE_OTHER : ErrorTypeResolver::resolve($cause));
                 $open->span->setStatus(StatusCode::STATUS_ERROR, $open->abandonedMessage);
             }
             $open->end();

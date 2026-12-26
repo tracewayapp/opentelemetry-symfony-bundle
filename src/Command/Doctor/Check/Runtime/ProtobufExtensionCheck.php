@@ -32,17 +32,7 @@ final class ProtobufExtensionCheck implements CheckInterface
             ?? $context->env->get('OTEL_EXPORTER_OTLP_PROTOCOL')
             ?? 'http/protobuf';
 
-        $needsProtobuf = \in_array($protocol, ['http/protobuf', 'grpc'], true);
-        $loaded = \extension_loaded('protobuf');
-
-        if (!$needsProtobuf) {
-            return CheckResult::skipped(
-                $this->name(),
-                \sprintf('protocol is %s; ext-protobuf not required', $protocol),
-            );
-        }
-
-        if ($loaded) {
+        if (\extension_loaded('protobuf')) {
             return CheckResult::ok(
                 $this->name(),
                 \sprintf('ext-protobuf loaded (protocol: %s)', $protocol),
@@ -50,10 +40,19 @@ final class ProtobufExtensionCheck implements CheckInterface
             );
         }
 
+        // The SDK builds http/json from protobuf messages too, so the extension speeds up every protocol.
+        if (!\in_array($protocol, ['http/protobuf', 'grpc'], true)) {
+            return CheckResult::info(
+                $this->name(),
+                \sprintf('ext-protobuf not loaded: every export is serialized in PHP, %s included, about 30 times slower than with the extension (pecl install protobuf)', $protocol),
+                ['protocol' => $protocol, 'loaded' => false],
+            );
+        }
+
         return CheckResult::warning(
             $this->name(),
             \sprintf('ext-protobuf not loaded but protocol is %s', $protocol),
-            'Install ext-protobuf for significantly faster OTLP encoding: pecl install protobuf. The pure-PHP fallback works but is slower for high-throughput services.',
+            'Install ext-protobuf (pecl install protobuf), or use http/json: without the extension every export is serialized in PHP, and http/json is the cheaper of the two.',
             ['protocol' => $protocol, 'loaded' => false],
         );
     }

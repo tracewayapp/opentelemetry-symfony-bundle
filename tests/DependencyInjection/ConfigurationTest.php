@@ -50,6 +50,7 @@ final class ConfigurationTest extends TestCase
         self::assertFalse($config['traces']['doctrine']['record_statements']);
         self::assertTrue($config['traces']['doctrine']['only_with_parent']);
         self::assertSame(0, $config['traces']['doctrine']['max_spans_per_trace']);
+        self::assertSame(16384, $config['traces']['doctrine']['max_statement_length']);
         self::assertTrue($config['traces']['cache']['enabled']);
         self::assertSame([], $config['traces']['cache']['excluded_pools']);
         self::assertTrue($config['traces']['twig']['enabled']);

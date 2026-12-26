@@ -10,28 +10,42 @@ permissions:
 
 jobs:
   e2e:
-    name: Real OTLP export to collector
+    name: Real OTLP export to collector${{ matrix.extensions && ' (ext-protobuf)' || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The SDK serializes through the protobuf library, in PHP or with the extension: both have to work.
+        extensions: ['', 'protobuf']
     steps:
       - uses: actions/checkout@v7
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
+          extensions: ${{ matrix.extensions }}
           coverage: none
 
       - name: Run E2E scenario
         run: bash e2e/run.sh
 
+      - name: Collectors that fail and a broken SDK configuration
+        run: bash e2e/failures.sh
+
   conformance:
-    name: Semantic conventions
+    name: Semantic conventions${{ matrix.extensions && ' (ext-protobuf)' || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        extensions: ['', 'protobuf']
     steps:
       - uses: actions/checkout@v7
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
+          extensions: ${{ matrix.extensions }}
           coverage: none
 
       - name: Check all telemetry with Weaver

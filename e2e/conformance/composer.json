@@ -24,6 +24,7 @@
         "symfony/mailer": "^7.4 || ^8.0",
         "symfony/messenger": "^7.4 || ^8.0",
         "symfony/monolog-bundle": "^3.10 || ^4.0",
+        "symfony/scheduler": "^7.4 || ^8.0",
         "traceway/opentelemetry-symfony": "@dev",
         "twig/twig": "^3.0 || ^4.0"
     },

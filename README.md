@@ -19,138 +19,150 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/9tPn2SB3)
 
-Pure-PHP OpenTelemetry instrumentation for Symfony. Automatic tracing for HTTP, Console, Messenger, Mailer, Scheduler, Doctrine DBAL, Cache, and Twig, and for outgoing HTTP through Symfony HttpClient, Guzzle and PSR-18 clients — plus Monolog log-trace correlation, OTel log export, and opt-in metrics. **No C extension required.**
+Follow a request through your Symfony application, from the controller to a
+database query, an outgoing HTTP call or a Messenger handler. The bundle adds
+[OpenTelemetry][otel] spans to the Symfony services you already use. It can
+also connect Monolog records to traces and export application metrics.
 
-Works with any OpenTelemetry-compatible backend: [Traceway](https://tracewayapp.com), [Jaeger](https://www.jaegertracing.io/), [Zipkin](https://zipkin.io/), [Datadog](https://www.datadoghq.com/), [Grafana Tempo](https://grafana.com/oss/tempo/), [Honeycomb](https://www.honeycomb.io/), [AWS X-Ray](docs/aws-xray.md), and more.
-
-- **Pure PHP** — installs on every managed Symfony host
-- **Production-ready** — stable since v1.0, PHPStan level 10 with no baseline, Symfony 6.4 LTS through 8.x
-- **Correct under load** — Messenger context propagates across async boundaries, DBAL 3 and 4 CI-tested, re-entrance guards on HTTP clients and the log handler, a worker soak test in CI that fails on any leaked memory or duplicated span
+The bundle supports **PHP 8.1 or later** with **Symfony 6.4, 7.x or 8.x**.
+You can trace requests in pure PHP. Optional packages and newer Symfony
+releases may require a newer PHP version.
 
 ## Installation
 
-```bash
-composer require traceway/opentelemetry-symfony open-telemetry/exporter-otlp
+Install the bundle and the OpenTelemetry Protocol (OTLP) exporter in your
+Symfony application.
+
+```console
+$ composer require traceway/opentelemetry-symfony open-telemetry/exporter-otlp
 ```
 
-Symfony Flex asks whether to run the bundle's recipe, which comes from the contrib repository; answer yes to have the bundle registered. Without Flex, or if you declined, add it to `config/bundles.php`:
+The HTTP exporter needs a discoverable PSR-18 client and PSR-17 message
+factories. If your application doesn't provide them, install Guzzle.
+
+```console
+$ composer require guzzlehttp/guzzle
+```
+
+If Symfony Flex offers to install the community recipe, accept it to register
+the bundle. Otherwise, add the bundle to the existing array in `config/bundles.php`.
 
 ```php
+// config/bundles.php
+use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+
 return [
     // ...
-    Traceway\OpenTelemetryBundle\OpenTelemetryBundle::class => ['all' => true],
+    OpenTelemetryBundle::class => ['all' => true],
 ];
 ```
 
 ## Quick Start
 
-```env
+You'll need a Collector or a backend that accepts OTLP over HTTP. If you'd
+like to try the bundle without setting one up, run the [local Grafana demo][demo].
+
+### Configure the Exporter
+
+The following example sends traces to a Collector listening on port 4318.
+Replace `bookshop` with the name you want to search for in your backend.
+
+```dotenv
+# .env.local
 OTEL_PHP_AUTOLOAD_ENABLED=true
-OTEL_SERVICE_NAME=my-symfony-app
+OTEL_SERVICE_NAME=bookshop
 OTEL_TRACES_EXPORTER=otlp
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-Put these in the environment or in `.env`; both work.
+Use the Collector's base URL. The exporter appends `/v1/traces`. If your
+application runs in a container, use the Collector's network hostname in
+place of `127.0.0.1`.
 
-That's it. Every HTTP request, console command, outgoing call, Messenger job, DB query, cache operation, and Twig render is now traced.
+### Verify Your First Trace
 
-Prefer configuring the SDK via the bundle instead of raw env vars (works with DotEnv and Symfony Secrets)? See the `open_telemetry.sdk` section in [docs/configuration.md](docs/configuration.md).
-
-Verify the wiring:
-
-```bash
-bin/console traceway:doctor
+```console
+$ php bin/console traceway:doctor
 ```
 
-## What Gets Traced
+Check the service name, tracer provider and endpoint in the report. If
+`symfony/http-client` is installed, the command sends an empty export to
+test connectivity. Otherwise it skips that check. To verify a real trace,
+open a page in your application and search for `bookshop` in your backend.
 
-HTTP requests (with route templates), Console commands, outgoing HTTP through Symfony HttpClient, any PSR-18 client and Guzzle, Messenger, Scheduler, Mailer, Doctrine DBAL, Cache, Twig, Symfony AI (agents, model calls and tools) and, opt-in, the steps of the HTTP kernel — plus Monolog `trace_id`/`span_id` correlation and opt-in OTel log export. Each subsystem is individually toggleable. See **[docs/index.md](docs/index.md)** for the per-component span breakdown.
+For example, visiting `/books/42` on a route defined as `/books/{id}` can
+produce this trace when you use Doctrine DBAL and Twig.
 
-## Semantic Conventions
+```text
+GET /books/{id}
+├── SELECT books
+└── twig.render book/show.html.twig
+```
 
-Audited against the current [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/): every stable MUST/Required/Conditionally-Required rule is implemented, CI checks a representative set of emitted spans, metrics and logs with OpenTelemetry's own [Weaver](https://github.com/open-telemetry/weaver), Recommended attributes are emitted wherever the data exists, and all deviations are deliberate and spec-permitted. See **[docs/semantic-conventions.md](docs/semantic-conventions.md)** for the conformance statement, deviations, and known limitations.
+If the trace doesn't appear, follow the [troubleshooting guide][doctor].
 
-## Configuration
+## Choose What to Record
 
-All options are optional — the bundle works out of the box. A minimal `config/packages/open_telemetry.yaml`:
+Tracing and Monolog correlation are enabled by default. Metrics and log
+export are opt-in. You can exclude health checks from traces while still
+measuring their response times.
 
 ```yaml
+# config/packages/open_telemetry.yaml
 open_telemetry:
     traces:
-        excluded_paths: [/health, /_profiler, /_wdt]
+        excluded_paths: ['/health', '/_profiler', '/_wdt']
     metrics:
         enabled: true
         http_server:
-            enabled: true          # each metrics subsystem has its own switch
-    logs:
-        correlation:
             enabled: true
 ```
 
-See **[docs/configuration.md](docs/configuration.md)** for the full reference and environment variables.
-
-## Manual Instrumentation
-
-Inject `TracingInterface` for one-liner span creation:
-
-```php
-use Traceway\OpenTelemetryBundle\TracingInterface;
-
-class OrderService
-{
-    public function __construct(private readonly TracingInterface $tracing) {}
-
-    public function process(int $orderId): void
-    {
-        $this->tracing->trace('order.validate', fn () => $this->validate($orderId));
-        $this->tracing->trace('order.fulfill', function () {
-            $this->tracing->trace('inventory.reserve', fn () => $this->reserve());
-            $this->tracing->trace('payment.charge', fn () => $this->charge());
-        });
-    }
-}
-```
-
-Mock in tests with `$this->createStub(TracingInterface::class)` and have `trace()` invoke the callback directly.
-
-## Metrics
-
-Opt-in OpenTelemetry metrics — Messenger, Doctrine DBAL, HTTP server, HTTP client (Symfony HttpClient, Guzzle and PSR-18), Mailer and Symfony AI — alongside a `MeterRegistryInterface` for custom counters/histograms/gauges. See **[docs/metrics.md](docs/metrics.md)**.
-
-## Doctor
-
-`bin/console traceway:doctor` runs diagnostic checks against the bundle's wiring, SDK environment variables, and OTLP endpoint reachability — text or JSON, scriptable in CI. See **[docs/doctor.md](docs/doctor.md)** for flags, JSON envelope schema, and custom checks.
+Set `OTEL_METRICS_EXPORTER=otlp` and make sure your Collector accepts metrics
+before enabling this example. Review [what leaves your application][privacy]
+before recording additional data.
 
 ## Documentation
 
-| | |
-|---|---|
-| [4.3 upgrade guide and results](docs/4.3.md) | Diagnostics, profiling, sampling, privacy defaults and verification |
-| [Configuration](docs/configuration.md) | Full config reference and environment variables |
-| [Metrics](docs/metrics.md) | Instrument list, manual metrics, exemplars |
-| [AWS X-Ray](docs/aws-xray.md) | Native `propagator` / `id_generator` keys |
-| [Doctor](docs/doctor.md) | `traceway:doctor` flags, JSON output, custom checks |
-| [Performance](docs/performance.md) | Overhead, sampling, exporter choice |
-| [Upgrade to v4.0](UPGRADE-4.0.md) | Stable-only database attribute names |
-| [Upgrade to v3.0](UPGRADE-3.0.md) | Semantic-conventions conformance changes |
-| [Upgrade from v1.x](UPGRADE-2.0.md) | Flat → nested config migration |
-| [Changelog](CHANGELOG.md) | Release history |
-| [Security](SECURITY.md) | Supported versions, private vulnerability reporting |
+| I want to… | Start here |
+| --- | --- |
+| See which Symfony services are traced | [Instrumentation overview][docs] |
+| Add a span around my own code | [Manual instrumentation][manual] |
+| Configure traces, logs or the SDK | [Configuration reference][config] |
+| Count events and measure latency | [Metrics][metrics] |
+| Send trace context to AWS services | [AWS X-Ray][xray] |
+| Deploy PHP-FPM or long-running workers | [Deployment][deploy] |
+| Reduce overhead or export volume | [Performance][performance] |
+| Check attribute names and coverage | [Semantic conventions][semconv] |
+| Prepare for the upcoming 4.3 release | [Upgrade guide and test results][upgrade] |
+
+The documentation on this branch includes unreleased changes. If you use a
+published version, select its Git tag or check the [release history][changes].
 
 ## Contributing
 
-```bash
-git clone https://github.com/tracewayapp/opentelemetry-symfony-bundle.git
-cd opentelemetry-symfony-bundle
-composer install
-vendor/bin/phpunit
-vendor/bin/phpstan analyse
-```
+Read the [contribution guide][contribute] to run the tests or submit a patch.
+You can ask questions on [Discord][discord]. Report suspected vulnerabilities
+through the [private reporting process][security].
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Join the conversation on [Discord](https://discord.gg/9tPn2SB3).
+The bundle is available under the [MIT license][license].
 
-## License
-
-[MIT](LICENSE)
+[otel]: https://opentelemetry.io/docs/languages/php/
+[demo]: e2e/README.md#local-grafana-demo
+[doctor]: docs/doctor.md
+[privacy]: docs/configuration.md#what-leaves-your-application
+[docs]: docs/index.md
+[manual]: docs/index.md#manual-instrumentation
+[config]: docs/configuration.md
+[metrics]: docs/metrics.md
+[xray]: docs/aws-xray.md
+[deploy]: DEPLOYMENT.md
+[performance]: docs/performance.md
+[semconv]: docs/semantic-conventions.md
+[upgrade]: docs/4.3.md
+[changes]: CHANGELOG.md
+[contribute]: CONTRIBUTING.md
+[discord]: https://discord.gg/9tPn2SB3
+[security]: SECURITY.md
+[license]: LICENSE

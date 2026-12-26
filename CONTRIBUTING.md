@@ -1,66 +1,83 @@
-# Contributing
+# Contributing to the OpenTelemetry Symfony Bundle
 
-Thank you for considering contributing to the OpenTelemetry Symfony Bundle!
+If you've found a bug, [open an issue][issues] with your PHP, Symfony and
+bundle versions. Include the DBAL version for database problems. Describe
+what you expected, what happened and how to reproduce it. Remove credentials
+and personal data from any configuration or diagnostic output.
 
-## Getting Started
+For suspected vulnerabilities, use the [private reporting process][security].
 
-```bash
-git clone https://github.com/tracewayapp/opentelemetry-symfony-bundle.git
-cd opentelemetry-symfony-bundle
-composer install
+## Set Up a Checkout
+
+Fork the repository on GitHub. Clone your fork and install the development
+dependencies. Replace `YOUR-USERNAME` with your GitHub username.
+
+```console
+$ git clone https://github.com/YOUR-USERNAME/opentelemetry-symfony-bundle.git
+$ cd opentelemetry-symfony-bundle
+$ composer install
+$ git switch -c fix/cache-miss-tracing
 ```
 
-## Running Tests
+Use a PHP version supported by the development dependencies. PHP 8.5 lets
+you run the Symfony 8.2 tests. Keep runtime code compatible with PHP 8.1.
 
-```bash
-vendor/bin/phpunit
+## Make and Test a Change
+
+For a bug fix, start with a test that reproduces the failure. For a feature,
+cover the new behavior and what happens when the feature is disabled.
+Changes under `src/` should include the corresponding tests under `tests/`.
+
+Run a focused test while working, then check the complete suite.
+
+```console
+$ vendor/bin/phpunit tests/Cache/TraceableCachePoolTest.php
+$ vendor/bin/phpunit
+$ vendor/bin/phpstan analyse --memory-limit=1G
+$ vendor/bin/php-cs-fixer fix --dry-run --diff
 ```
 
-## Running Static Analysis
+To apply formatting changes, run `vendor/bin/php-cs-fixer fix` and review
+the diff. The project follows the [Symfony coding standards][coding] and
+checks PHPStan level 10 without a baseline.
 
-```bash
-vendor/bin/phpstan analyse
-```
+- Start each PHP file with `declare(strict_types=1);`.
+- Prefer final classes and constructor property promotion where practical.
+- Avoid syntax introduced after PHP 8.1, including readonly classes and
+  typed class constants.
 
-## Coding Standards
+If your change affects exported data, check the [semantic conventions][semconv]
+and run the relevant [end-to-end scenario][e2e]. For persistent services,
+check that the next request or message starts with clean state.
 
-- PHP 8.1+ compatible (no typed constants, no `readonly class`)
-- `declare(strict_types=1)` in every file
-- `final` classes by default
-- Constructor property promotion where possible
-- PHPStan 2.x level 10 clean — no baseline
+## Update the Documentation
 
-## Tests
+Write for the developer using the feature. Show the smallest working
+configuration, explain the default and describe how to check the result.
+Follow [Symfony's documentation standards][writing] using the repository's
+Markdown format. Add a note under [Unreleased][changes] for user-visible
+changes. Include migration instructions if queries or configuration change.
 
-Every change in behavior comes with a test. New functionality needs tests that fail without it; a bug fix needs a test that reproduces the bug. Pull requests that change `src/` without touching `tests/` are asked for one before review.
+## Submit a Pull Request
 
-Tests run on every push and pull request across the PHP, Symfony and DBAL matrix in `.github/workflows/ci.yml`, plus the end-to-end harness in `e2e/` against a real OpenTelemetry collector. All of it must pass before a merge.
+1. Review your diff and commit the change with a descriptive message.
+2. Push the branch to your fork and open a pull request.
+3. Explain the problem, the behavior after the change and how you tested it.
+4. Check the [compatibility matrix][ci] and [end-to-end jobs][jobs].
 
-## Submitting Changes
+A maintainer reviews each pull request before merge. Changes to span names,
+attribute keys and metric names are reviewed against the targeted convention
+release. The test suite and CI checks must pass.
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Make your changes, with tests
-4. Run `vendor/bin/phpunit`, `vendor/bin/phpstan analyse` and `vendor/bin/php-cs-fixer fix`
-5. Add a line to the Unreleased section of `CHANGELOG.md`
-6. Commit your changes with a clear message
-7. Push to your fork and open a Pull Request
+Maintainers publish releases by pushing a version tag such as `v4.2.1` and
+creating a GitHub release from the corresponding changelog entry.
 
-Every pull request is reviewed by a maintainer before merge. Changes to span names, attribute names or metric names are checked against the OpenTelemetry semantic conventions release named in `docs/semantic-conventions.md`.
-
-## Security
-
-Do not report vulnerabilities in issues. See [SECURITY.md](SECURITY.md) for the private reporting channel and the response times we commit to.
-
-## Releases
-
-Releases are managed by maintainers. When a new version is ready, a git tag is pushed (e.g., `v1.5.0`) and a GitHub Release is created with the changelog entry.
-
-## Reporting Bugs
-
-Please open an issue at [github.com/tracewayapp/opentelemetry-symfony-bundle/issues](https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues) with:
-
-- PHP and Symfony versions
-- Bundle version
-- Steps to reproduce
-- Expected vs actual behavior
+[issues]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues
+[security]: SECURITY.md
+[coding]: https://symfony.com/doc/current/contributing/code/standards.html
+[semconv]: docs/semantic-conventions.md
+[e2e]: e2e/README.md
+[writing]: https://symfony.com/doc/current/contributing/documentation/standards.html
+[changes]: CHANGELOG.md#unreleased
+[ci]: .github/workflows/ci.yml
+[jobs]: .github/workflows/e2e.yml

@@ -1,111 +1,196 @@
-# Doctor
+# Troubleshooting with Traceway Doctor
 
-`bin/console traceway:doctor` runs diagnostic checks against the bundle's wiring, the SDK environment variables, and OTLP endpoint reachability. Use it after install, after env-var changes, or in CI to fail builds on misconfigurations.
+If a request doesn't appear in your tracing backend, run the doctor command
+in the same environment as the application.
 
-```
-$ bin/console traceway:doctor
-Traceway Doctor
-═══════════════
-
-Runtime
-  ℹ ext-protobuf not loaded: every export is serialized in PHP, http/json included, about 30 times slower than with the extension (pecl install protobuf)
-  ✓ ext-opentelemetry not loaded (no conflict risk)
-  ✓ ext-opentelemetry not loaded, so no contrib auto-instrumentation can run
-
-SDK configuration
-  ✓ OTEL_SERVICE_NAME = "my-symfony-app"
-  ✓ OTEL_TRACES_EXPORTER = otlp
-  ✓ OTEL_EXPORTER_OTLP_ENDPOINT = http://localhost/api/otel
-  ✓ OTEL_EXPORTER_OTLP_PROTOCOL = http/json
-  ✓ OTEL_TRACES_SAMPLER unset (defaults to parentbased_always_on)
-  ✓ TracerProvider is TracerProvider
-
-Bundle configuration
-  ○ Symfony HttpClient: http_client; PSR-18: none; Guzzle: none
-  ○ propagator=w3c, id_generator=default; X-Ray not configured
-  ✓ Messenger tracing enabled and symfony/messenger is installed
-  ○ logs.export.enabled is false
-
-Connectivity
-  ✓ OTLP endpoint accepts exports (HTTP 200, 7ms)
-
-Results: 10 ok, 0 warning, 0 error, 2 skipped, 2 info
+```console
+$ php bin/console traceway:doctor
 ```
 
-The command is also discoverable in the `debug:` namespace as `debug:traceway`.
+You can also run `php bin/console debug:traceway`. Both names invoke the
+same command.
+
+The connectivity check runs when you use the OTLP trace exporter and have
+`symfony/http-client` installed. For OTLP over HTTP it sends an empty trace
+export with the configured headers. For gRPC it checks the TCP connection.
+Use `--skip-network` to skip network checks.
+
+Once the probe succeeds, send a request to an instrumented route and look
+for the resulting trace in your backend.
+
+## Read the Report
+
+| Group | What to check |
+| --- | --- |
+| Runtime | Loaded extensions, assertions and overlapping instrumentation |
+| SDK configuration | Service name, exporter, protocol, sampler and active tracer provider |
+| Bundle configuration | HTTP client coverage, Messenger, log export and X-Ray settings |
+| Connectivity | Receiver address, response status and elapsed time |
+
+Start with errors. A no-op tracer provider usually means the SDK didn't
+start. Check `OTEL_PHP_AUTOLOAD_ENABLED=true` and restart long-running
+workers after changing their environment. If the CLI succeeds and the web
+application still produces no traces, check [PHP-FPM settings][fpm].
+
+If your application has a custom bootstrap, check when it sets the SDK
+flag. The SDK reads the process environment during Composer autoloading.
+The bundle also recognizes variables loaded later by Symfony Dotenv.
+Assigning the flag directly to `$_SERVER` after loading `vendor/autoload.php`
+can leave the no-op provider active. Set the flag before loading Composer
+or let Symfony Dotenv load it from `.env.local`.
+
+For HTTP 401 or 403, verify the configured credentials. For 404, check the
+[base URL and signal-specific paths][env]. If the request times out,
+confirm the receiver is reachable from the PHP process.
 
 ## Flags
 
-| Flag | Default | Purpose |
-|---|---|---|
-| `--format=text\|json` | `text` | `json` emits a versioned envelope for CI consumption |
-| `--skip-network` | off | Skip the check that sends an empty export, with your configured headers, to the OTLP endpoint (useful in CI without backend access) |
-| `--only=name1,name2` | all | Restrict to specific check names |
-| `--fail-on=info\|warning\|error` | `error` | Severity threshold for exit code 1 |
-| `--timeout=N` | `1.0` | Network probe timeout in seconds |
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--format` | `text` | Select `text` or `json`. |
+| `--skip-network` | Off | Skip checks that perform network I/O. |
+| `--only` | All checks | Supply comma-separated check names. An unknown name is an error. |
+| `--fail-on` | `error` | Set the failure threshold. Use `warning` to flag warnings in CI. |
+| `--timeout` | `1.0` | Set the network probe timeout in seconds. |
 
-## CI usage
+To isolate service naming and endpoint configuration, run these checks.
 
-The JSON output is stable (envelope `{version, summary, checks}`) and safe for scripting:
-
-```bash
-bin/console traceway:doctor --format=json --skip-network | jq '.summary.exit_code'
+```console
+$ php bin/console traceway:doctor --only=service_name,otlp_endpoint_configured
 ```
 
-A non-zero exit code means at least one check has severity at or above `--fail-on`. Pin doctor to a `--fail-on=warning` build step if you want CI to flag every issue, or leave the default `--fail-on=error` to fail only on hard misconfigurations.
+## CI Usage
 
-## Running alongside contrib auto-instrumentation
+For a build without access to the receiver, check the local configuration
+and use the command's exit status directly.
 
-The `opentelemetry-php-contrib` packages hook PHP functions through `ext-opentelemetry`. Several of them cover what this bundle already instruments, and running both records every span or log twice. `contrib_instrumentation_overlap` warns about each installed package that overlaps a bundle feature you have enabled, and prints the `OTEL_PHP_DISABLED_INSTRUMENTATIONS` value that switches the contrib side off:
+```console
+$ php bin/console traceway:doctor --skip-network --fail-on=warning --format=json
+```
 
-| Package | Disable name | Duplicates |
-|---|---|---|
-| `opentelemetry-auto-symfony` | `symfony` | HTTP server, HttpClient and Messenger spans |
-| `opentelemetry-auto-guzzle` | `guzzle` | Guzzle CLIENT spans |
-| `opentelemetry-auto-psr18` | `psr18` | PSR-18 CLIENT spans |
-| `opentelemetry-auto-http-async` | `http-async-client` | a CLIENT span above Symfony HttpClient requests made through HTTPlug |
-| `opentelemetry-auto-curl` | `curl` | a CLIENT span under Symfony HttpClient and Guzzle requests sent over curl |
-| `opentelemetry-auto-doctrine` | `doctrine` | Doctrine DBAL query spans |
-| `opentelemetry-auto-pdo`, `-mysqli`, `-postgresql` | `pdo`, `mysqli`, `postgresql` | a query span under every DBAL query on that driver |
-| `opentelemetry-auto-psr6`, `-psr16` | `psr6`, `psr16` | cache spans |
-| `opentelemetry-auto-psr3` | `psr3` | log trace-context injection, and every log record in export mode |
+A completed report returns `1` if a result meets the failure threshold and
+`0` otherwise. The default threshold fails on errors. The command also
+accepts `info`. In this version that threshold can fail even on `ok`
+results because they share the lowest severity. Informational and skipped
+results are excluded from the failure calculation.
 
-Contrib packages that instrument what the bundle does not, such as `opentelemetry-auto-mongodb` or `opentelemetry-auto-ext-amqp`, compose with it without duplicates; keep them enabled.
+The JSON document has three top-level fields.
 
-## With a configuration file
+| Field | Contents |
+| --- | --- |
+| `version` | Integer report format version, currently `1` |
+| `summary` | Counts for `ok`, `warning`, `error`, `skipped` and `info`, plus `exit_code` |
+| `checks` | List of results with `name`, `group`, `status`, `message`, `remediation` and `details` |
 
-When `OTEL_CONFIG_FILE` is set, the SDK takes everything from that file and ignores its other variables. The doctor then skips the checks of those variables. The bundle's `sdk.*` and `metrics.temporality` options have no effect either, as they work through them, and `traces.id_generator: xray` replaces the file's tracer provider.
+Use `name` and `status` for automation. Human-readable messages can change.
+If you pipe the report to a JSON processor, preserve the doctor's exit code
+in your CI script.
 
-## Extending with custom checks
+## Running Alongside Contrib Auto-Instrumentation
 
-Doctor uses the `traceway.doctor.check` service tag. To register your own check, implement `CheckInterface` and tag the service:
+If you see two spans for one operation, run the overlap check.
+
+```console
+$ php bin/console traceway:doctor --only=contrib_instrumentation_overlap
+```
+
+With `ext-opentelemetry` loaded, the check compares installed contrib
+packages with enabled bundle features. It suggests a value for
+`OTEL_PHP_DISABLED_INSTRUMENTATIONS`. Keep existing exclusions and disable
+only the instrumentation you want the bundle to handle.
+
+The first column below omits the common `open-telemetry/opentelemetry-auto-`
+package prefix.
+
+| Package suffix | Disable name | Potential overlap |
+| --- | --- | --- |
+| `symfony` | `symfony` | Incoming requests, HttpClient and Messenger |
+| `guzzle` | `guzzle` | Guzzle calls |
+| `psr18` | `psr18` | PSR-18 calls |
+| `http-async` | `http-async-client` | HTTPlug calls through HttpClient |
+| `curl` | `curl` | Underlying cURL requests |
+| `doctrine` | `doctrine` | DBAL queries |
+| `pdo`, `mysqli`, `postgresql` | Corresponding driver name | Driver calls underneath DBAL |
+| `psr6`, `psr16` | `psr6`, `psr16` | Cache operations |
+| `psr3` | `psr3` | Log correlation or export |
+
+For example, if you use the bundle for Symfony and Guzzle, set the following
+value in the process environment and restart your workers.
+
+```dotenv
+OTEL_PHP_DISABLED_INSTRUMENTATIONS=symfony,guzzle
+```
+
+You can keep unrelated instrumentation such as MongoDB enabled.
+
+## With a Configuration File
+
+When `OTEL_CONFIG_FILE` selects a declarative SDK configuration, the doctor
+skips checks for environment variables the SDK ignores. Put SDK settings
+in that file. Bundle options that work by setting SDK environment variables,
+including `metrics.temporality`, won't override it. In particular, review
+[the X-Ray ID generator][xray] because it builds a replacement tracer provider.
+
+## Extending with Custom Checks
+
+Suppose you want every deployment to identify its release. The following
+check warns when `APP_VERSION` is absent.
 
 ```php
+// src/Doctor/ReleaseVersionCheck.php
 namespace App\Doctor;
 
-use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
 
-final class MyCheck implements CheckInterface
+final class ReleaseVersionCheck implements CheckInterface
 {
-    public function name(): string { return 'my_check'; }
-    public function label(): string { return 'My custom check'; }
-    public function group(): CheckGroup { return CheckGroup::Bundle; }
+    public function name(): string
+    {
+        return 'release_version';
+    }
+
+    public function label(): string
+    {
+        return 'Application release';
+    }
+
+    public function group(): CheckGroup
+    {
+        return CheckGroup::Bundle;
+    }
 
     public function run(CheckContext $context): CheckResult
     {
-        return CheckResult::ok($this->name(), 'all good');
+        if (null === $context->env->get('APP_VERSION')) {
+            return CheckResult::warning(
+                $this->name(),
+                'The application version is missing.',
+                'Set APP_VERSION in your deployment environment.',
+            );
+        }
+
+        return CheckResult::ok($this->name(), 'Application version set.');
     }
 }
 ```
 
+Symfony autoconfiguration adds the `traceway.doctor.check` tag. If you've
+disabled autoconfiguration, add it to the service definition yourself.
+
 ```yaml
-# config/services.yaml — autoconfigure handles the tag if you don't disable it.
+# config/services.yaml
 services:
-    App\Doctor\MyCheck:
-        autoconfigure: true
+    App\Doctor\ReleaseVersionCheck:
+        tags: ['traceway.doctor.check']
 ```
 
-For network-touching checks, implement `NetworkCheckInterface` instead so `--skip-network` skips your check too.
+Implement `NetworkCheckInterface` for a check that contacts another service.
+This lets the runner honor `--skip-network`. Use
+`$context->networkTimeoutSeconds` to respect the requested timeout.
+
+[fpm]: ../DEPLOYMENT.md#php-fpm
+[env]: configuration.md#environment-variables
+[xray]: aws-xray.md

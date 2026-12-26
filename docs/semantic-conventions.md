@@ -1,45 +1,151 @@
-# Semantic Conventions
+# OpenTelemetry Semantic Conventions
+
+The bundle targets [OpenTelemetry semantic conventions][semconv] **1.46.0**.
+Its tracers and meters report `https://opentelemetry.io/schemas/1.46.0` as the
+instrumentation scope schema URL. If you're updating saved queries, start
+with the attribute names below and review the [4.3 migration notes][upgrade].
 
 ## Conformance
 
-The bundle targets **semantic conventions 1.46.0**. Every tracer and meter reports `https://opentelemetry.io/schemas/1.46.0` as its instrumentation-scope schema URL, and `OpenTelemetryBundleTest` holds that value, so moving to a newer release is a deliberate step: bump the constant in `OpenTelemetryBundle`, re-run the audit below, update this line.
+The [conformance scenario][scenario] runs a Symfony application and sends
+traces, metrics and logs to [OpenTelemetry Weaver][weaver]. The repository
+checks that expected spans and metrics arrived and fails on unexplained
+violations. Known application and framework attributes have explicit
+exceptions in [the checker][checker].
 
-CI checks this with OpenTelemetry's own checker: [`e2e/conformance`](../e2e/README.md#conformance) exercises the instrumentations listed in the [verification report](4.3.md), and [Weaver](https://github.com/open-telemetry/weaver) compares names, types, units, kinds and required attributes with the released conventions.
+The check covers the scenario's output. It can't establish that every
+combination of transport, driver and configuration conforms. The separate
+[GenAI conventions][genai] 0.1.0 and Pyroscope profiles are outside the
+scenario. See the [verification results][results] for the exact coverage.
 
-Symfony AI follows the [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) 0.1.0, which have a repository and releases of their own and are not part of that check.
+## HTTP
 
-The bundle is audited against the [OTel semantic conventions](https://opentelemetry.io/docs/specs/semconv/) per instrumentation:
+| Question | Incoming request | Outgoing call |
+| --- | --- | --- |
+| How is the span named? | Method and route template, such as `GET /books/{id}`. An unmatched request keeps the method alone. | Method, such as `GET`. |
+| Where is the URL? | `url.scheme`, `url.path` and `url.query` when present | `url.full` with credential and query redaction |
+| What happens on HTTP 404? | A handled 404 leaves the span status unset. The exception event can still be recorded. | The span has error status. |
+| What happens on HTTP 500? | The default threshold marks the span as an error. | The span has error status. |
 
-- **Every stable MUST, Required, and Conditionally-Required rule is implemented.** That includes the details most instrumentations skip: `_OTHER` method normalization, `url.full` credential/query redaction, default-port inference, `error.type` on every failure path (including throwing accessors; a cancelled request is no failure since 1.41), stable `db.system.name` values, the most specific error code as `db.response.status_code` (SQLSTATE on PostgreSQL, the vendor's number on MySQL, MariaDB, SQLite, SQL Server, Oracle and Db2), and the per-signal histogram bucket advisories.
-- **Recommended attributes are emitted wherever the data exists** — e.g. `network.peer.address`/`port` on server spans, `network.protocol.version` on spans and duration/body-size metrics.
-- **Handled 4xx responses are not errors on SERVER spans** (spec: status "MUST be left unset" for 4xx on `SpanKind.SERVER`). The exception event is still recorded; 5xx and unhandled exceptions set Error with `error.type`. Client spans mark 4xx/5xx as errors, per their own rule. `traces.error_status_threshold` only accepts values >= 500 so configuration cannot violate the MUST.
-- **`http.route` is never a raw path** — when no low-cardinality template can be resolved, the attribute is omitted, per spec.
-- **Symfony HttpClient, Guzzle and PSR-18 clients emit identical telemetry** — span name, status, span attributes, metric attributes, and one span and one measurement per retry attempt with `http.request.resend_count`. `network.peer.address`/`port` are recorded wherever the transport reports them: Symfony HttpClient, and Guzzle's curl handler through its transfer stats. A plain PSR-18 client exposes no transport, so it has none. `ClientParityTest` holds the three paths to this with a real peer in play, and the e2e run asserts the peer of a real request.
-- **Log export follows the Logs Data Model.** SeverityNumber comes from OpenTelemetry's PSR-3 mapping (`notice` is INFO2, `critical` ERROR2, `alert` ERROR3, `emergency` FATAL), SeverityText is Monolog's original level name, ObservedTimestamp is set when the record is emitted, an exception in the context becomes the stable `exception.type`/`exception.message`/`exception.stacktrace`, introspection data becomes the stable `code.file.path`/`code.line.number`/`code.function.name`, each Monolog channel is its own instrumentation scope, and trace context comes from the active span.
-- **Client spans carry `url.full`, not `url.path`** — `url.path` belongs to the server span attribute set; on a CLIENT span it only repeated part of `url.full`.
-- **Server metrics omit `server.address`/`server.port`** — they are Opt-In in the spec because the Host header is client-controlled (cardinality-attack vector).
-- Messaging conventions are **Development status** upstream; the bundle tracks the current metric names. The bundle emits `messaging.system.name` by default. Enable `legacy_messaging_system` during migration to also emit `messaging.system`. The [RabbitMQ routing key](https://opentelemetry.io/docs/specs/semconv/messaging/rabbitmq/) is opt-in because it can contain sensitive identifiers.
-- **Only the stable database attribute names are emitted.** The deprecated `db.system`, `db.statement`, `db.operation` and `db.name` were dual-emitted through 3.x as a migration aid and were removed in 4.0, which is the path the [db migration guide](https://opentelemetry.io/docs/specs/semconv/non-normative/db-migration/) prescribes once the conventions are stable.
+The bundle uses the router's template for `http.route`. If it can't resolve
+a template, it omits the attribute. This keeps individual book IDs out of
+route groups. Unknown methods use `_OTHER` for `http.request.method`.
 
-## Deliberate deviations
+Failures carry `error.type` where applicable. A canceled client request
+doesn't count as a failure. Network addresses, peer ports and protocol
+versions depend on the transport. A plain PSR-18 interface doesn't expose
+peer socket details.
 
-Chosen so task-oriented backends group telemetry usefully; all are spec-permitted:
+The server duration includes sending the response. Server metrics omit
+`server.address` and `server.port` because the request's Host header can
+introduce arbitrary values. See the [HTTP span specification][http] and
+[metric dimensions][metrics].
 
-| Where | Spec says | We do | Why |
-|---|---|---|---|
-| Messenger span name | `send {transport}` | `send {MessageClass}` | Tasks group per message type, not per queue |
-| Console span name | `{process.executable.name}` | the command name | `app:import` beats `php` (allowed low-cardinality alternative) |
-| Consumer parenting | span links by default | parent-child (links with `root_spans: true`) | end-to-end traces out of the box |
-| `db.query.text` | sanitize, don't collect by default | **off by default**; `traces.doctrine.record_statements: sanitized` masks literals, `true` records verbatim (prepared statements are placeholder-safe) | opt-in is spec-sanctioned (MAY) |
-| `db.operation.name`, `db.collection.name` | don't extract them from `db.query.text` | taken from the parsed statement, like `db.query.summary` | without them, metrics and searches could only group by the summary |
-| Exceptions | log-based events, opt-in for existing instrumentations | span events | still the prescribed default; the PHP SDK has no support for the alternative |
-| `messaging.system.name` | well-known broker list | `rabbitmq` / `aws.sqs` / `redis` / `doctrine` / `symfony_messenger` / `symfony_mailer` / `symfony_scheduler` | custom values are explicitly allowed |
+## Database
 
-Custom attributes (`console.command`, `kernel.event`, `cache.*`, `twig.*`, `scheduler.*`, `messaging.message.class`, `messenger.retry_count`, `traceway.distributed_trace_id`, `traceway.db.*`, `traceway.cache.*`) cover areas with no registered convention yet.
+Doctrine uses the stable database keys. Version 4.0 removed the legacy
+names after a transition in 3.x. Use the [database migration table][db-upgrade]
+to update queries that still depend on them.
 
-## Known limitations
+| Attribute | How the bundle obtains it |
+| --- | --- |
+| `db.system.name` | Database driver and connection metadata |
+| `db.namespace` | Database name when available |
+| `db.query.summary` | Operation and tables extracted from the SQL tokens |
+| `db.operation.name` | Parsed SQL operation |
+| `db.collection.name` | Table name for a statement involving one table |
+| `db.stored_procedure.name` | Procedure name for supported `CALL` or `EXEC` statements |
+| `db.response.status_code` | SQLSTATE for PostgreSQL or the vendor error number when available on supported drivers |
+| `db.query.text` | Omitted by default. [Statement capture][db] can record masked or raw SQL. |
 
-- On Symfony 6.4 a scoped client (`framework.http_client.scoped_clients`) is a `ScopingHttpClient` service rather than a decorator, so the tracer wraps it from outside and sees the relative URL: on the rare failure before the transport runs, such a request misses `server.address`/`url.full` (successful and transport-failed requests are enriched from the effective URL). On Symfony 7 and 8 the tracer sits inside the scoping decorator and always sees the absolute URL.
-- `db.query.summary`, and with it the span name, comes from a tokenizer and not a full SQL parser. `db.collection.name` is set only for statements on a single table. DDL statements are named by operation only.
-- Redirects followed inside Symfony HttpClient's transport (`max_redirects`) stay within one CLIENT span, since the transport never hands them back to a decorator. Retries through `RetryableHttpClient` (`retry_failed`) and Guzzle's redirect and retry middlewares each produce one span per attempt with `http.request.resend_count`, as long as the Guzzle retry middleware sits above the tracing middleware (see [Outgoing HTTP beyond Symfony HttpClient](configuration.md#outgoing-http-beyond-symfony-httpclient)). Every attempt is parented to the context the request was made in, even when it is issued later, while the response is read under another span.
-- A message handled in-process, without a transport, still gets a PRODUCER span named `send {MessageClass}`: whether a sender exists is only known once the bus has run.
+For example, a join between `books` and `authors` can produce the summary
+`SELECT books authors`. The bundle can extract these names even when SQL
+text capture is off. Operation and collection names are derived from the
+statement, a bundle-specific choice to support grouping in dashboards.
+
+## Messaging and Console
+
+Messaging conventions are still evolving. Use `messaging.system.name` for
+Messenger, Scheduler and Mailer. The [broker mapping][brokers] lists
+recognized transports. The fallback values are `symfony_messenger`,
+`symfony_scheduler` and `symfony_mailer`.
+
+| Operation | Bundle behavior | Reason |
+| --- | --- | --- |
+| Messenger dispatch | `send ImportCatalog` | Group work by message class even when a queue handles several message types. |
+| Messenger receipt | Continue the producer's trace by default. Use `root_spans` or [`TraceStamp`][stamp] for a linked trace. | Follow an operation through a queue or inspect each job independently. |
+| RabbitMQ delivery | Capture [`rabbitmq.destination.routing_key`][rabbit] only when enabled. | Routing keys can contain sensitive identifiers. |
+| Console | Use the Symfony command name, such as `app:import`, on an `INTERNAL` span. | Distinguish commands that share the same PHP executable. |
+
+In a mixed-version deployment, `legacy_messaging_system: true` temporarily
+adds the deprecated `messaging.system` attribute. The default conformance
+check expects only the current key.
+
+## Logs and Exceptions
+
+Exported records follow the [OpenTelemetry logs data model][logs]. Each
+Monolog channel has its own instrumentation scope. The active span supplies
+trace context. The bundle uses Monolog's original level name as severity
+text and maps levels to severity numbers. For example, `notice` maps to
+`INFO2` and `critical` maps to `ERROR2`.
+
+An exception in the log context can populate `exception.type`,
+`exception.message` and `exception.stacktrace`. Introspection data can add
+`code.file.path`, `code.line.number` and `code.function.name`. On traces,
+the bundle records exceptions as span events. You can [filter HTTP
+exception events][request] independently of log export.
+
+## Bundle-Specific Attributes
+
+Use these fields for Symfony questions that aren't covered by a registered
+convention.
+
+| Attribute or prefix | Purpose |
+| --- | --- |
+| `console.command`, `kernel.event`, `twig.template` | Command, kernel stage or template |
+| `cache.*`, `traceway.cache.*` | Cache operation details and aggregate hit and miss counts |
+| `scheduler.*`, `messaging.message.class`, `messenger.retry_count` | Scheduled work, message types and retries |
+| `traceway.messaging.queue.duration` | Estimated seconds from dispatch to processing |
+| `traceway.db.*`, `traceway.spans_dropped` | Query totals, diagnostic detail and limits |
+| `traceway.distributed_trace_id` | Application-supplied distributed trace identifier |
+
+## Known Limitations
+
+- **Scoped clients on Symfony 6.4.** A failure before the transport resolves
+  a relative URL can leave `server.address` and `url.full` unavailable.
+  On Symfony 7 and 8 the tracing decorator sees the resolved URL.
+- **Redirects and retries.** Redirects followed inside Symfony HttpClient's
+  transport share a span. Symfony's retry wrapper and Guzzle's redirect or
+  retry middleware can expose individual attempts with
+  `http.request.resend_count`. Check the [Guzzle middleware order][clients].
+- **SQL parsing.** The tokenizer handles common statements. Complex
+  dialect-specific syntax can yield an incomplete summary. DDL spans use
+  the operation alone.
+- **Synchronous messages.** A message handled entirely in-process can
+  produce a `PRODUCER` span because sender selection happens after tracing
+  starts. The sent-message counter requires an actual transport send.
+
+## Updating the Target Version
+
+When maintaining the bundle, update `OpenTelemetryBundle::SCHEMA_URL` and
+its test together. Run the [Weaver scenario][scenario] against the intended
+registry version, review the differences and document changes to emitted
+names or values in the changelog.
+
+[semconv]: https://opentelemetry.io/docs/specs/semconv/
+[upgrade]: 4.3.md#before-upgrading
+[scenario]: ../e2e/README.md#conformance
+[weaver]: https://github.com/open-telemetry/weaver
+[checker]: ../e2e/conformance/check.php
+[genai]: https://github.com/open-telemetry/semantic-conventions-genai
+[results]: 4.3.md#verification
+[http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
+[metrics]: metrics.md#what-gets-measured
+[db-upgrade]: ../UPGRADE-4.0.md#database-span-attributes
+[db]: configuration.md#doctrine-dbal
+[brokers]: 4.3.md#messenger
+[stamp]: configuration.md#one-message-at-a-time
+[rabbit]: https://opentelemetry.io/docs/specs/semconv/messaging/rabbitmq/
+[logs]: https://opentelemetry.io/docs/specs/otel/logs/data-model/
+[request]: configuration.md#request-details
+[clients]: configuration.md#using-a-custom-guzzle-handler

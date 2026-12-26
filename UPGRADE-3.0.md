@@ -1,106 +1,118 @@
-# Upgrade from v2.x to v3.0
+# Upgrading from 2.x to 3.0
 
-v3.0 is a **conformance major**. It aligns every instrumentation with the current *stable* OpenTelemetry semantic conventions. **There are no API changes for your application code** — the breaking changes are span names, attribute keys, attribute values, metric bucket layouts, and one configuration-validation tightening. In practice the impact is: **some dashboards, alerts, and saved queries will regroup or need a key/value update.**
+Check `traces.error_status_threshold` before upgrading. If you set it below
+500, Symfony will reject the configuration at startup. The other changes
+primarily affect dashboard filters, alerts and saved trace searches.
 
-## TL;DR
+## Check the HTTP Error Threshold
 
-- **One action may be required**: if `error_status_threshold` is set to a value in `400`–`499`, the config now fails validation at boot. Raise it to `500`+ (see below).
-- **Everything else is observability-side**: rename a few attribute keys, update a few attribute values, and re-pin span-name groupings in your backend.
-- **Your config still works**: the legacy flat config keys (deprecated in v2.0) are **still accepted in v3.0** and v4.0. Their removal moved to v5.0.
-- Recommended: skim the tables below, grep your dashboards/alerts for the old keys/values, update them, then upgrade.
-
-## The one hard breaking change — `error_status_threshold`
-
-OTel forbids setting span status `Error` on `4xx` responses for `SERVER` spans. The config can no longer express that: the minimum is now `500`.
+Remove the option to use the default of `500` or choose a value from
+`500` through `599`.
 
 ```yaml
-# Now fails validation at boot if the value is 400–499:
+# config/packages/open_telemetry.yaml
 open_telemetry:
     traces:
-        error_status_threshold: 450   # InvalidConfigurationException
+        error_status_threshold: 500
 ```
 
-**Action**: set it to `500` (the default) or higher. If you relied on a 4xx threshold to flag client errors as span errors, use a backend alert on `http.response.status_code >= 400` instead — that's the spec-conformant place for it.
+A handled 4xx response leaves the server span's status unset. To monitor
+client errors, filter on `http.response.status_code` in the 400–499 range.
+This follows the [HTTP span conventions][http].
 
-## Attribute key renames
+## Update Your Queries
 
-Grep your dashboards/alerts for the old keys and switch them:
+### Attribute Names
 
-| Old key | New key | Where |
-|---|---|---|
+| Before | After | Where |
+| --- | --- | --- |
 | `process.command` | `console.command` | Console spans |
 | `process.exit_code` | `process.exit.code` | Console spans |
 | `process.command.args` | `process.command_args` | Console spans |
 | `email.message_id` | `messaging.message.id` | Mailer spans |
+| `url.full` | `url.path`, `url.query` and `url.scheme` | HTTP server spans |
 
-## Attribute value changes
+HTTP client spans still carry `url.full`. If you only need to group requests
+by endpoint, use `http.route` when available.
 
-`db.system.name` now carries the real semconv registry enum values:
+### Database System Names
 
-| Old value | New value |
-|---|---|
-| `mssql` | `microsoft.sql_server` |
-| `oracle` | `oracle.db` |
-| (raw driver string) | `ibm.db2` (DB2), `other_sql` (unknown drivers) |
+Update filters on `db.system.name` to use the registered values.
 
-The deprecated `db.system` attribute is still dual-emitted and keeps its **legacy** values (`mssql`, `oracle`, `db2`) — so queries on `db.system` are unaffected. **Action**: dashboards filtering `db.system.name` on `mssql`/`oracle` must switch to the new values (or filter `db.system` instead).
+| Database | Before | After |
+| --- | --- | --- |
+| SQL Server | `mssql` | `microsoft.sql_server` |
+| Oracle | `oracle` | `oracle.db` |
+| Db2 | Driver-specific value | `ibm.db2` |
+| Unknown driver | Driver-specific value | `other_sql` |
 
-## Span-name changes
+Version 3.x also emits the deprecated `db.system` with its old values,
+including `mssql`, `oracle` and `db2`. Migrate to `db.system.name` while both
+are available. [Version 4.0][next] removes the deprecated attributes.
 
-These cause your backend to create a new grouping (the old group stops receiving data; a new one appears). Re-pin saved views once.
+### Span Names
 
-| Signal | Before | After |
-|---|---|---|
-| HTTP server (pre-route) | `HTTP GET` | `GET` |
-| HTTP server (routed) | `HTTP GET` | `GET /api/items/{id}` |
-| HTTP client | `GET api.example.com` | `GET` |
-| Messenger producer | `SendWelcomeEmail publish` | `send SendWelcomeEmail` |
-| Messenger consumer | `SendWelcomeEmail process` | `process SendWelcomeEmail` |
-| Mailer (bus span) | `send <transport>` (duplicated transport identity) | `create <transport>` |
+| Operation | Before | After |
+| --- | --- | --- |
+| HTTP request before routing | `HTTP GET` | `GET` |
+| Matched HTTP request | `HTTP GET` | `GET /api/items/{id}` |
+| Outgoing HTTP request | `GET api.example.com` | `GET` |
+| Messenger dispatch | `SendWelcomeEmail publish` | `send SendWelcomeEmail` |
+| Messenger processing | `SendWelcomeEmail process` | `process SendWelcomeEmail` |
+| Mailer message creation | `send <transport>` | `create <transport>` |
 
-Notes:
-- `http.route` is now the **real route template** from the router (not a synthesized string). Endpoints whose synthesized template differed — e.g. routes with a `.{_format}` suffix — regroup once under the correct template.
-- Unrouted requests (404s, etc.) **no longer** leak the raw URL path into `http.route` or the span name (spec MUST NOT). They group under the bare method.
-- Messenger/Mailer deliberately keep the **message class** (not the spec's `{destination}`) as the low-cardinality target, so task-oriented backends keep grouping per message type. This is the only intentional deviation and is documented.
+Matched requests use the router's template, including suffixes such as
+`.{_format}`. An unmatched request keeps the method alone and omits
+`http.route`. Messenger groups tasks by message class. Revisit dashboards
+that group by a literal span name.
 
-## Default change — `record_statements` now off
+## Review SQL Capture
 
-`traces.doctrine.record_statements` now defaults to **`false`**. Per the database semconv, non-parameterized `query()`/`exec()` SQL should not be collected by default (it may contain unsanitized literals). With the default, `db.query.text`/`db.statement` are no longer recorded on Doctrine spans.
+`traces.doctrine.record_statements` now defaults to `false`. With this
+default, Doctrine spans omit both `db.query.text` and `db.statement`.
 
-**Action**: if you want SQL on spans, opt in explicitly:
+If you rely on SQL text, review your queries before enabling the following
+option. Raw `query()` and `exec()` statements can contain personal data or
+credentials.
 
 ```yaml
+# config/packages/open_telemetry.yaml
 open_telemetry:
     traces:
         doctrine:
             record_statements: true
 ```
 
-Note that with it enabled, `query()`/`exec()` records raw SQL (possibly with literals) — keep it off in production if your SQL may carry sensitive data.
+## Check Metrics and Alerts
 
-## Removed attribute
+- **Database latency.** Version 3.0 changes the histogram boundaries for
+  `db.client.operation.duration` to 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1,
+  5 and 10 seconds. Expect a discontinuity during the rollout if you query
+  individual buckets.
+- **Console.** Command spans now use `INTERNAL` and carry `console.command`.
+  A backend that previously hid them may start showing CLI traces.
+- **Span status.** Successful Messenger, Mailer, Scheduler and cache spans
+  leave the status unset. Check for `Error` when alerting on failures.
+- **Messenger.** `messaging.client.sent.messages` counts transport sends.
+  Synchronous handling without a transport no longer increases the counter.
+- **URL redaction.** Check filters on signed URLs. The bundle masks
+  `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig` and
+  `X-Goog-Signature`.
 
-- **`url.full` is no longer set on HTTP *server* spans** — per semconv it is a client-span attribute. Servers carry `url.path`, `url.query`, `url.scheme`. **Action**: query `url.path` instead of `url.full` on server spans. (`url.full` is unchanged on *client* spans.)
+## Install and Verify
 
-## Metric bucket-layout change
+```console
+$ composer require 'traceway/opentelemetry-symfony:^3.0'
+$ php bin/console cache:clear
+$ php bin/console debug:config open_telemetry
+```
 
-- **`db.client.operation.duration`** now uses the database-semconv advisory boundaries `[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10]` (was the HTTP boundaries) — sub-millisecond queries no longer collapse into the `≤5ms` bucket. Existing time-series for this metric may show a one-time discontinuity.
+Send a request, run a console command and dispatch a message. Confirm the
+new names and check the corresponding dashboards over the deployment window.
 
-## Behavioral changes (no action, but worth knowing)
+The [flat keys deprecated in 2.0][old] remain accepted through 4.x. Their
+removal is scheduled for 5.0.
 
-- **Console command spans now appear** in task-oriented backends (incl. Traceway). They were previously emitted as `SERVER` and silently dropped, orphaning their children. They are now `INTERNAL` with `console.command` and classify as Tasks. Expect to start seeing CLI traces you didn't before.
-- **Successful spans leave status `Unset`, not `Ok`** (messenger, mailer, scheduler, cache) — per the trace-API guidance that `Ok` is reserved for explicit application marking. If you alert on `status = Ok`, alert on `status != Error` instead.
-- **`messaging.client.sent.messages` no longer counts sync-handled dispatches** that never reached a broker. Apps with sync buses will see this counter drop — that traffic was never broker traffic.
-- **Sensitive-query-param redaction** now matches the current semconv list (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`, `X-Goog-Signature`). AWS presigned-URL signatures that previously leaked into client `url.full` are now redacted.
-
-## Config: legacy flat keys still work
-
-The flat config keys deprecated in v2.0 (e.g. `traces_enabled` → `traces.enabled`) are **still accepted in v3.0** and still emit a deprecation. The v2.0 deprecation window was too short to remove them safely, so **removal moved to v5.0** (v4.0 still accepts them). See [UPGRADE-2.0.md](UPGRADE-2.0.md#flat--nested-mapping) for the mapping if you haven't migrated yet — doing so now silences the deprecations and prepares you for v5.0.
-
-## Migration recipe
-
-1. **Before upgrading**: grep your observability config for the renamed keys/values above (`process.command`, `process.exit_code`, `email.message_id`, `db.system.name = mssql|oracle`, `url.full` on server spans, `status = Ok`).
-2. If `error_status_threshold` is set to `400`–`499`, raise it to `500`+.
-3. Upgrade: `composer require traceway/opentelemetry-symfony:^3.0`.
-4. Re-pin saved views/dashboards to the new span-name groupings.
-5. Expect new Console (CLI) traces to appear, and the two metric histograms to show a one-time bucket discontinuity.
+[http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
+[next]: UPGRADE-4.0.md
+[old]: UPGRADE-2.0.md#flat--nested-mapping

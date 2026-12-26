@@ -1,63 +1,163 @@
-# End-to-end harness
+# End-to-End Tests and Local Demo
 
-Boots a real Symfony kernel with this bundle installed via a path repository, exports over a real OTLP `http/json` pipeline to a real `opentelemetry-collector`, and asserts on the spans the collector actually received — the failure class unit tests with mocks cannot catch.
+Use the local demo to explore traces in Grafana. To verify a change, choose
+a test from the table below. Each Symfony fixture loads the bundle from
+your checkout through a Composer path repository.
 
-```bash
-bash e2e/run.sh
+Run the commands from the repository root unless a step changes directories.
+Use a Git checkout because release archives exclude `e2e/`.
+
+| Goal | Command | Requirements |
+| --- | --- | --- |
+| [Inspect a trace in Grafana][demo] | Follow the setup below | Docker Compose v2 and Composer |
+| [Check what the Collector receives][collector] | `bash e2e/run.sh` | Docker Compose v2 |
+| [Exercise failure handling][failures] | `bash e2e/failures.sh` | Local PHP with loopback access |
+| [Check semantic conventions][weaver] | `bash e2e/conformance/run.sh` | Docker, cURL and access to the registry |
+| [Exercise persistent workers][workers] | `bash e2e/worker/run.sh` | Docker Compose v2 and Python 3 |
+| [Measure exporter overhead][workers] | `php e2e/worker/benchmark.php` | Dependencies in `e2e/vendor/` |
+
+Use PHP 8.5 with Composer and PDO SQLite for the full set of examples.
+The basic fixture supports PHP 8.1 or later. The conformance fixture
+requires PHP 8.2 or later. Composer selects compatible Symfony packages.
+
+## Local Grafana Demo
+
+The demo runs two FrankenPHP workers and a Grafana stack. It exposes
+test-only worker headers. Keep the published ports on loopback and stop
+any worker test using port 28470 first.
+
+### Start the Services
+
+```console
+$ composer -d e2e/conformance install --no-dev --optimize-autoloader
+$ cd e2e/worker
+$ docker compose -f compose.yaml -f demo.yaml up -d
 ```
 
-Requires Docker (Compose v2) and PHP >= 8.1 with Composer. Runs in CI via `.github/workflows/e2e.yml`.
+Wait until [Grafana Explore][explore] opens. The first startup can take
+longer while Docker downloads the images.
 
-What it asserts: SERVER span named `GET /hello/{name}` with `http.route`, status code, method, `network.peer.address`, and `service.name`; the manual `TracingInterface` span; the `cache.get` miss span; a Guzzle CLIENT span for a real request answered 404 by the collector, with the real `network.peer.address` and `network.peer.port`; exactly 5 of 22 Doctrine spans under `max_spans_per_trace: 5`, with `traceway.db.spans_dropped = 17` on the controller span (the app runs with `traces.kernel` enabled) and no deprecated `db.statement`; and that all spans share one trace.
+### Generate a Trace
+
+```console
+$ curl -i http://127.0.0.1:28470/items/42
+$ curl -i http://127.0.0.1:28470/stream
+$ curl -i http://127.0.0.1:28470/fail
+```
+
+The first two requests return HTTP 200. The last intentionally returns 500.
+In Grafana Explore, select **Tempo** and search for the service
+`traceway-worker`. Open `GET /items/{id}` to inspect the query, Twig and
+Messenger spans. If the list is empty, repeat the requests after the
+receiver starts and check the time range.
+
+### Stop the Demo
+
+From `e2e/worker/`, remove the demo containers and their temporary volumes.
+Return to the repository root before running the tests below.
+
+```console
+$ docker compose -f compose.yaml -f demo.yaml down -v
+$ cd ../..
+```
+
+## Collector Test
+
+```console
+$ bash e2e/run.sh
+```
+
+The test uses port 4318 and replaces `e2e/output/traces.jsonl`. It boots
+Symfony, sends an OTLP/HTTP JSON export to a Collector and reads the
+resulting spans. Look for `E2E PASSED.` at the end.
+
+The assertions cover the following behavior.
+
+- The `GET /hello/{name}` server span contains the route, method, response
+  status and network peer. The resource identifies `e2e-app`.
+- The trace includes a manual span, a cache miss and a Guzzle request that
+  receives a 404 from the local receiver.
+- Five of 22 database operations produce spans. The controller span reports
+  `traceway.db.spans_dropped=17`. No span uses `db.statement`.
+- All spans belong to the same trace.
 
 ## Failures
 
-```bash
-bash e2e/failures.sh
+```console
+$ bash e2e/failures.sh
 ```
 
-Needs no Docker. Runs the application where nothing listens for telemetry, against a collector that accepts connections and never answers, and with a malformed `OTEL_RESOURCE_ATTRIBUTES`. The application has to answer each time, within a limit. The collector that never answers is tried three ways: with the SDK alone, with `sdk.outage_protection`, which waits for one attempt, and from a second process, which does not wait at all.
+This script runs without Docker. It checks a refused connection, a receiver
+that never replies and malformed resource attributes. The silent receiver
+is tested with the SDK alone, on the first protected export and from a
+second process during the cooldown. Each application process must exit
+successfully within its time limit.
 
 ## Conformance
 
-```bash
-bash e2e/conformance/run.sh
+```console
+$ bash e2e/conformance/run.sh
 ```
 
-The scenario exercises the HTTP, console, scheduler, Messenger, Mailer, cache, Twig, DBAL and logging integrations. [Weaver](https://github.com/open-telemetry/weaver) compares exported telemetry to the released semantic conventions. The checker accepts known application and bundle attributes. Deprecated messaging keys fail this check. AI conventions have their own registry. Set `SEMCONV_VERSION` to check against another release.
+The script uses [OpenTelemetry Weaver][tool] to compare traces, metrics
+and logs with the released semantic conventions. It uses a container named
+`traceway-conformance` and local ports 28318, 28320 and 28431. The script
+replaces any existing container with that name. Run one copy at a time.
 
-## Extending
+Inspect `e2e/conformance/output/report.json` for the raw report.
+[The checker][check] fails on missing expected spans or metrics and on
+unexplained violations. It allows known custom attributes. The separate
+GenAI registry and Pyroscope profiles are outside this check.
 
-To extend, add scenario steps in `scenario.php` and matching checks in `assert.php` — the collector's raw output lands in `output/traces.jsonl` for inspection.
+To try another registry version, set `SEMCONV_VERSION` to its release tag.
 
-## Persistent workers and exporter benchmarks
-
-Use Docker Compose v2, Python 3, Composer and PHP 8.5. The worker fixture reuses the conformance kernel. The test starts two workers, sends concurrent requests to loopback port 28470 (override with `WORKER_PORT`), checks the Collector output and removes its containers and output directory on exit.
-
-```bash
-PROTOCOL=http/json REQUESTS=2000 bash e2e/worker/run.sh
-PROTOCOL=http/protobuf REQUESTS=2000 bash e2e/worker/run.sh
-composer -d e2e install
-php e2e/worker/benchmark.php
+```console
+$ SEMCONV_VERSION=v1.46.0 bash e2e/conformance/run.sh
 ```
 
-CI checks JSON and Protobuf, a one-second p95 worker ceiling and a 250 ms p95 exporter ceiling per 20-span batch. These broad checks catch severe regressions. See [4.3 measurements](../docs/4.3.md#worker-and-exporter-measurements) for local timings.
+## Persistent Workers and Exporter Benchmarks
 
-## Local Grafana demo
+Run the protocols one at a time. Set `WORKER_PORT` if port 28470 is busy.
 
-Use the same prerequisites. Stop the worker test before launching the demo. The fixture serves synthetic traffic and exposes test-only worker headers. Keep it on loopback.
-
-```bash
-composer -d e2e/conformance install --no-dev --optimize-autoloader
-cd e2e/worker
-docker compose -f compose.yaml -f demo.yaml up -d
-curl http://127.0.0.1:28470/items/42
-curl http://127.0.0.1:28470/stream
-curl http://127.0.0.1:28470/fail
+```console
+$ PROTOCOL=http/json REQUESTS=2000 bash e2e/worker/run.sh
+$ PROTOCOL=http/protobuf REQUESTS=2000 bash e2e/worker/run.sh
 ```
 
-After Grafana is ready, repeat the requests and open [Grafana Explore](http://127.0.0.1:28471/explore). In Tempo search for service `traceway-worker`. The last route intentionally returns HTTP 500. Remove the demo and its temporary volumes from `e2e/worker` when finished.
+Six clients send concurrent requests to two persistent workers. The test
+checks responses, trace parentage, diagnostic isolation, redaction, span
+limits and the health counter. It reports latency percentiles and sampled
+PHP memory per worker, then removes the containers and temporary output.
 
-```bash
-docker compose -f compose.yaml -f demo.yaml down -v
+For a separate measurement of SDK conversion and serialization, run the
+exporter benchmark with its in-memory transport.
+
+```console
+$ composer -d e2e install
+$ php e2e/worker/benchmark.php
 ```
+
+The [CI workflow][ci] checks both protocols. The worker test requires p95
+below one second. The exporter benchmark allows up to 250 ms at p95 for a
+20-span batch. These thresholds catch large regressions. Use the
+[4.3 measurements][measurements] as an example of how to report local results.
+
+## Extending the Tests
+
+Add a behavior to [the scenario][scenario] and its expected output to
+[the assertions][assertions]. For a new convention, extend the conformance
+scenario and check the raw report before changing the list of permitted
+custom attributes.
+
+[demo]: #local-grafana-demo
+[collector]: #collector-test
+[failures]: #failures
+[weaver]: #conformance
+[workers]: #persistent-workers-and-exporter-benchmarks
+[explore]: http://127.0.0.1:28471/explore
+[tool]: https://github.com/open-telemetry/weaver
+[check]: conformance/check.php
+[ci]: ../.github/workflows/e2e.yml
+[measurements]: ../docs/4.3.md#worker-and-exporter-measurements
+[scenario]: scenario.php
+[assertions]: assert.php

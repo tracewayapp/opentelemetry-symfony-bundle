@@ -1,32 +1,48 @@
 # Security Policy
 
-## Supported versions
+Report suspected vulnerabilities through the [private GitHub advisory
+form][report]. Please keep the details out of public issues, discussions
+and pull requests.
 
-| Version | Supported |
-|---|---|
-| 4.x | Yes |
-| < 4.0 | No |
+## Supported Versions
 
-## Reporting a vulnerability
+The **4.x** release line receives security fixes. Versions earlier than
+4.0 are no longer supported.
 
-Do not open a public issue for a suspected vulnerability.
+## Reporting a Vulnerability
 
-Report it privately through GitHub's advisory form:
-https://github.com/tracewayapp/opentelemetry-symfony-bundle/security/advisories/new
+Include the following information in your private report.
 
-Include the bundle version, PHP and Symfony versions, a description of the issue, and a reproduction if you have one.
+- The bundle, PHP and Symfony versions you're using.
+- A description of the problem and its potential impact.
+- Steps to reproduce the issue, if available.
 
-## What to expect
+Use synthetic data in examples. Replace credentials, personal information
+and private endpoints before sharing configuration or telemetry.
 
-- Acknowledgement within 3 business days, and in every case within 14 days.
-- An assessment of severity and affected versions within 14 days of the report.
-- A fix or mitigation for confirmed vulnerabilities of medium or higher severity within 60 days of the report, released as a patch version of the supported line.
-- Credit in the release notes and the GitHub advisory unless you ask otherwise.
+## What to Expect
 
-Reports are kept private until a fix is released. We will coordinate the disclosure date with you.
+| Step | Commitment |
+| --- | --- |
+| Acknowledgment | Within 3 business days and in all cases within 14 days |
+| Assessment | Severity and affected versions identified within 14 days of the report |
+| Fix or mitigation | A patch release of the supported line within 60 days of the report for confirmed vulnerabilities of medium or higher severity |
+| Disclosure | The maintainers keep the report private until a fix is released and coordinate the disclosure date with you. |
+| Credit | The release notes and GitHub advisory credit you unless you request otherwise. |
 
 ## Scope
 
-In scope: this bundle's own code, its default configuration, and the way it handles data that ends up in telemetry (for example, credentials in `url.full`, SQL text, request headers).
+This policy covers the bundle's code, its defaults and how it handles data
+sent to telemetry systems. Examples include credentials in `url.full`, SQL
+text and captured request headers.
 
-Out of scope: vulnerabilities in dependencies (report those upstream, we will update promptly), and misconfiguration by the application such as enabling `record_statements` on a database that stores secrets in query literals.
+Report vulnerabilities in third-party dependencies to their maintainers.
+The bundle maintainers will update affected dependencies promptly.
+
+Application configuration falls outside this policy. For example, enabling
+raw SQL capture can expose literals in queries. Review [what leaves your
+application][privacy] before enabling sensitive options. If the bundle
+exposes data despite the documented safeguards, please report it privately.
+
+[report]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/security/advisories/new
+[privacy]: docs/configuration.md#what-leaves-your-application

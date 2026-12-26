@@ -1,36 +1,69 @@
-# AWS X-Ray
+# Using AWS X-Ray
 
-Native X-Ray support ships as two optional config keys that together replace the default W3C propagation and ID generation with their AWS equivalents. Both require [`open-telemetry/contrib-aws`](https://packagist.org/packages/open-telemetry/contrib-aws).
+If a request crosses from your Symfony application into a service that
+expects `X-Amzn-Trace-Id`, configure the X-Ray propagator. You can choose
+the header format and the trace ID generator independently.
 
-```bash
-composer require open-telemetry/contrib-aws
+## Install the AWS Integration
+
+```console
+$ composer require open-telemetry/contrib-aws
 ```
+
+Keep the [OTLP exporter][install] installed. Configure your Collector to
+forward the received spans to AWS X-Ray. The following example assumes an
+AWS Distro for OpenTelemetry Collector with its OTLP HTTP receiver enabled.
+
+```dotenv
+# .env.local
+OTEL_PHP_AUTOLOAD_ENABLED=true
+OTEL_SERVICE_NAME=bookshop
+OTEL_TRACES_EXPORTER=otlp
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
+
+For an OTLP endpoint on port 4317, check whether your Collector expects
+[gRPC][grpc] and install the corresponding transport.
+
+## Choose a Propagator
 
 ```yaml
 # config/packages/open_telemetry.yaml
 open_telemetry:
     traces:
-        propagator: xray       # inject/extract X-Amzn-Trace-Id headers
-        id_generator: xray     # epoch-prefixed trace IDs recognised by X-Ray's timeline UI
+        propagator: xray
+        id_generator: xray
 ```
 
-```env
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317   # your AWS Distro for OpenTelemetry (ADOT) Collector
-OTEL_EXPORTER_OTLP_PROTOCOL=grpc
-```
+| `traces.propagator` | Headers | When to choose it |
+| --- | --- | --- |
+| `w3c` (default) | `traceparent` and `tracestate` with the standard SDK setup | Your services use W3C Trace Context. |
+| `xray` | `X-Amzn-Trace-Id` | Your services expect the AWS header. |
+| `w3c+xray` | Both formats, plus W3C baggage | Your services use different formats during a migration. |
 
-## `propagator` controls which headers carry trace context
+The bundle uses the global propagator for incoming requests, outgoing
+HTTP calls and Messenger context. Review [outbound propagation][clients]
+before sending baggage to other hosts.
 
-| Value | Header written/read | Use when |
-|---|---|---|
-| `w3c` *(default)* | `traceparent` / `tracestate` | All non-X-Ray backends |
-| `xray` | `X-Amzn-Trace-Id` | Full X-Ray setup |
-| `w3c+xray` | Both | Migrating from W3C → X-Ray; services that accept either |
+## Choose an ID Generator
 
-All context propagation in the bundle — outgoing HttpClient requests, Messenger stamps, incoming request extraction — uses `Globals::propagator()`, so the swap is automatic and complete across every instrumented component.
+The default generator creates random trace IDs. With `id_generator: xray`,
+the first eight hexadecimal characters of a new trace ID encode the root
+span's Unix timestamp. Continuing an existing trace preserves its ID.
 
-## `id_generator: xray`
+This option builds a tracer provider using the SDK's exporter, sampler and
+processor configuration. If you already create your own provider or use
+`OTEL_CONFIG_FILE`, decide which configuration should own that provider.
+To change only the headers, leave `id_generator` at its default.
 
-Builds a `TracerProvider` using the standard SDK env-var auto-configuration (`OTEL_TRACES_EXPORTER`, `OTEL_TRACES_SAMPLER`, `OTEL_PHP_TRACES_PROCESSOR`) and substitutes in the X-Ray ID generator, which produces 32-char hex trace IDs whose first 8 characters encode the Unix timestamp of the root span. X-Ray's UI uses this to render request times in its trace list without needing to query the full trace.
+## Verify the Connection
 
-> `id_generator: xray` makes the bundle own the `TracerProvider`. If you also bootstrap your own `TracerProvider` in code, set it up first (before the Symfony kernel boots) so the bundle's initializer, which registers later, takes precedence. For most setups using only `OTEL_*` env vars this is not a concern.
+Run [`traceway:doctor`][doctor], then make a request that calls a downstream
+service. Check that the downstream service receives the expected header and
+that both operations belong to the same trace in your backend.
+
+[install]: ../README.md#installation
+[grpc]: configuration.md#grpc-transport
+[clients]: configuration.md#outgoing-http-beyond-symfony-httpclient
+[doctor]: doctor.md

@@ -1,47 +1,140 @@
-# Documentation
+# OpenTelemetry for Symfony
 
-Pure-PHP OpenTelemetry instrumentation for Symfony. Supports PHP 8.1+ on Symfony 6.4 LTS / 7.x / 8.x. No C extension required.
+A trace shows the work behind one request or message. Each timed operation
+in that trace is a *span*. Start with [installation and your first trace][start],
+then use this guide to decide where you need more detail.
 
-See the [4.3 upgrade guide and verification results](4.3.md) for diagnostics, profiles, sampling controls and new defaults.
+## What Gets Traced
 
-## What gets traced
+The bundle instruments services registered in Symfony's container. An
+integration becomes available when you install its dependencies. Objects you
+create directly with `new` can bypass service decoration.
 
-| Component | Span Kind | What's captured |
-|---|---|---|
-| **HTTP requests** | SERVER | Route templates (`GET /api/items/{id}`), status codes, body sizes, client IP, network peer, exceptions, sub-requests |
-| **Console commands** | INTERNAL | Command name, arguments with their values redacted, pid, exit code, exceptions |
-| **HttpClient** | CLIENT | Outgoing requests with W3C context propagation, OTLP endpoint auto-excluded, re-entrance guard |
-| **PSR-18 clients** | CLIENT | Plain `Psr\Http\Client\ClientInterface` services are decorated, such as an SDK's own client or one built by discovery. Multi-interface clients like Symfony's `Psr18Client` are left alone because their transport is traced already. Same attributes and exclusions as HttpClient |
-| **Guzzle** | CLIENT | Handler-stack middleware added to every `GuzzleHttp\Client` service without its own handler. One span, and with metrics on one measurement, per attempt with `http.request.resend_count` across redirects and retries |
-| **Messenger** | PRODUCER/CONSUMER | Message class, transport, broker, elapsed time since dispatch, retry count, the outcome of each message in a batch, W3C context propagation across async boundaries |
-| **Scheduler** | CONSUMER | The task that ran (the service behind `#[AsCronTask]`, the command), schedule name, trigger, next-run, cancellation marker. Requires `symfony/scheduler` |
-| **Mailer** | PRODUCER + CLIENT | `create` span on `MailerInterface::send`, `send` span on the transport. Recipient count, message-id, `X-Transport` routing |
-| **Doctrine DBAL** | CLIENT | Operations and tables (`SELECT orders customers`), SQL (opt-in, optionally sanitized), transactions, failed connections, db system/namespace auto-detection. DBAL 3.6+ and 4.x CI-tested |
-| **Cache** | INTERNAL | `get` (hit/miss), `delete`, `clear`, `invalidateTags` with pool name, tag-aware pools included. Enable `traces.cache.psr6` for PSR-6 operations. Keys and tags are redacted by default. Requires `symfony/cache` |
-| **Twig** | INTERNAL | Template name, nested includes. Requires `twig/twig` |
-| **Symfony AI** | CLIENT + INTERNAL | Model calls with provider, model, token usage, finish reason and time to the first chunk, streamed ones included; agents and the tools they call. Prompts and answers are opt-in. Requires `symfony/ai-bundle` 1.0. See [Symfony AI](configuration.md#symfony-ai) |
-| **HTTP kernel** (opt-in) | INTERNAL | One span per kernel event (`kernel.request`, `kernel.controller`, `kernel.response`…) and one for the controller, under the request span. See [Kernel tracing](configuration.md#kernel-tracing) |
-| **Monolog** | — | Inject `trace_id`, `span_id` + `trace_flags` into every log record. Opt-in OTel Logs API export with per-channel scope |
+| Component | Span kind | What you'll see |
+| --- | --- | --- |
+| HTTP requests | `SERVER` | Route template, method, status, body sizes, client and peer addresses, exceptions and subrequests |
+| Console | `INTERNAL` | Command name, redacted arguments, process ID, exit code and exceptions |
+| Symfony HttpClient, Guzzle and PSR-18 | `CLIENT` | Outgoing calls, response status and trace context propagation. [Client coverage][clients] depends on your service definitions. |
+| Messenger | `PRODUCER`, `CONSUMER` | Dispatch and processing, transport, broker, time since dispatch, retries and batch outcomes |
+| Scheduler | `CONSUMER` | Task, schedule, trigger, next run and cancellation |
+| Mailer | `PRODUCER`, `CLIENT` | Message creation and transport delivery, recipient count, message ID and transport selection |
+| Doctrine DBAL 3.6+ and 4.x | `CLIENT` | Queries, affected tables, transactions and connection failures. SQL text is opt-in. |
+| Symfony Cache | `INTERNAL` | Reads, hits, misses, deletes, clears and tag invalidation. [PSR-6 operations][cache] are opt-in. |
+| Twig | `INTERNAL` | Template names and nested renders |
+| Symfony AI | `CLIENT`, `INTERNAL` | Agents, model calls, token usage, streamed results and tool calls. [Content capture][ai] is opt-in. |
+| HTTP kernel | `INTERNAL` | [Kernel events and controller execution][kernel] when enabled |
 
-The request, command or message span also carries what its statements and cache reads add up to: `traceway.db.query.count`, `traceway.db.query.duration`, `traceway.cache.hits` and `traceway.cache.misses`, so an N+1 shows without opening the trace.
+With Monolog installed, the bundle adds trace context to log records. You can
+also [export logs][logs] and [enable metrics][metrics] independently.
 
-Also: [links to the trace](configuration.md#links-to-the-trace) in the web profiler and in Twig, [semantic-conventions conformance](semantic-conventions.md), and the trace context in a `Server-Timing` response header for browser instrumentation. The SDK sends no response header by default: install `open-telemetry/opentelemetry-propagation-server-timing` and set `OTEL_EXPERIMENTAL_RESPONSE_PROPAGATORS=servertiming`.
+## Read a Trace
 
-## Guide
+Suppose the book catalog is getting slower as you add titles. Open the
+`GET /books` span and check its summary attributes before inspecting
+individual queries.
 
-- [Configuration](configuration.md) — full reference plus environment variables
-- [Semantic conventions](semantic-conventions.md) — conformance statement, deviations, limitations
-- [Metrics](metrics.md) — instrument list, manual metrics, exemplars
-- [AWS X-Ray](aws-xray.md) — `propagator` / `id_generator` keys, ADOT setup
-- [Doctor](doctor.md) — `traceway:doctor` command, JSON CI output, custom checks
-- [Performance](performance.md) — overhead, sampling, exporter choice
-- [Symfony 8.2 production test results](production-test-results.md) — worker memory, export latency, failure handling and conformance
+| Attribute | What it tells you |
+| --- | --- |
+| `traceway.db.query.count` | How many statements ran |
+| `traceway.db.query.duration` | Total time spent on statements, in seconds |
+| `traceway.cache.hits` | How many cache reads found a value |
+| `traceway.cache.misses` | How many reads missed |
 
-## Project
+If each additional book adds a query, look for repeated reads of the same
+table. The totals include fast operations that fall below your configured
+[duration thresholds][volume].
 
-- [Changelog](../CHANGELOG.md)
-- [Upgrade from v1.x](../UPGRADE-2.0.md)
-- [Contributing](../CONTRIBUTING.md)
-- [Deployment notes](../DEPLOYMENT.md)
-- [Issues](https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues)
-- [License](../LICENSE) (MIT)
+## Manual Instrumentation
+
+Use `TracingInterface` for business operations that span several framework
+calls. In this example the `catalog.search` span groups the work of searching
+the catalog. Its name stays the same for every search term.
+
+```php
+// src/Catalog/BookSearch.php
+namespace App\Catalog;
+
+use Traceway\OpenTelemetryBundle\TracingInterface;
+
+final class BookSearch
+{
+    public function __construct(
+        private readonly BookRepository $books,
+        private readonly TracingInterface $tracing,
+    ) {
+    }
+
+    public function search(string $term): array
+    {
+        return $this->tracing->trace(
+            'catalog.search',
+            fn (): array => $this->books->findByTitle($term),
+            ['catalog.search.field' => 'title'],
+        );
+    }
+}
+```
+
+Replace `BookRepository` with your application's repository. The helper
+returns the callback's result. If the callback throws, the helper records the
+failure, ends the span and rethrows the exception. Nested calls to `trace()`
+create child spans. The default span kind is `INTERNAL`.
+
+In a unit test, configure your `TracingInterface` stub to invoke the callback.
+Otherwise the test can skip the very code you want to exercise.
+
+### Connect the Trace to Your UI
+
+Use [the Symfony profiler or Twig helpers][links] to display a trace ID on
+an error page. For browser instrumentation, `trace_meta()` writes the current
+context to an HTML meta tag.
+
+To propagate context in a `Server-Timing` response header instead, install
+`open-telemetry/opentelemetry-propagation-server-timing` and set
+`OTEL_EXPERIMENTAL_RESPONSE_PROPAGATORS=servertiming`. The SDK sends no
+such header by default.
+
+## Find Your Next Step
+
+- **Configure the application.** See the [configuration reference][config],
+  [metrics guide][metrics] and [AWS X-Ray setup][xray].
+- **Investigate a problem.** Run [the doctor command][doctor], inspect a
+  [single request][diagnostics] or [profile a slow request][profiling].
+- **Prepare for production.** Review [deployment][deploy], [performance][perf],
+  [data handling][privacy] and [semantic conventions][semconv].
+- **Check the evidence.** Read the [Symfony 8.2 test report][report] and the
+  [4.3 verification results][results], or [run the checks locally][e2e].
+- **Upgrade.** Follow the guides for [2.0][v2], [3.0][v3], [4.0][v4] and
+  [4.3][v43]. See the [changelog][changes] for individual releases.
+- **Get help.** [Report a bug][issues], [report a vulnerability privately][security]
+  or [contribute a change][contribute].
+
+[start]: ../README.md#installation
+[clients]: configuration.md#outgoing-http-beyond-symfony-httpclient
+[cache]: configuration.md#cache
+[ai]: configuration.md#symfony-ai
+[kernel]: configuration.md#kernel-tracing
+[logs]: configuration.md#logs
+[metrics]: metrics.md
+[volume]: performance.md#keeping-span-volume-in-check
+[links]: configuration.md#links-to-the-trace
+[config]: configuration.md
+[xray]: aws-xray.md
+[doctor]: doctor.md
+[diagnostics]: 4.3.md#authorized-request-diagnostics
+[profiling]: 4.3.md#request-profiling
+[deploy]: ../DEPLOYMENT.md
+[perf]: performance.md
+[privacy]: configuration.md#what-leaves-your-application
+[semconv]: semantic-conventions.md
+[report]: production-test-results.md
+[results]: 4.3.md#verification
+[e2e]: ../e2e/README.md
+[v2]: ../UPGRADE-2.0.md
+[v3]: ../UPGRADE-3.0.md
+[v4]: ../UPGRADE-4.0.md
+[v43]: 4.3.md
+[changes]: ../CHANGELOG.md
+[issues]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues
+[security]: ../SECURITY.md
+[contribute]: ../CONTRIBUTING.md

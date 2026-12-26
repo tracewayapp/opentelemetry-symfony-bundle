@@ -17,6 +17,18 @@ can spend time exporting data after the client has received the response.
 Change one setting at a time. Keep traffic, PHP extensions and the receiver
 constant while comparing results.
 
+## Measuring an Application with Instrumentation Disabled
+
+Use [`open_telemetry.enabled: false`](configuration.md#disabling-automatic-instrumentation)
+for a comparison with automatic instrumentation removed from the container.
+Keep the same PHP-FPM pool, OPcache settings and Composer dependencies.
+Measure SDK autoloading separately. Composer can initialize the SDK before
+Symfony reads the bundle configuration, even with `OTEL_SDK_DISABLED=true`.
+
+The [4.4 comparison](4.4.md#php-fpm) reports both cases. Measure a
+representative application route before using those figures for capacity
+planning.
+
 ## Sample Incoming Traces
 
 To record about 10% of new root traces while following incoming sampling

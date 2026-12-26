@@ -18,6 +18,8 @@ use Symfony\AI\Platform\Result\TextResult;
 use Symfony\AI\Platform\Result\ToolCall;
 use Symfony\AI\Platform\Result\ToolCallResult;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
+use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /**
@@ -27,9 +29,16 @@ use Traceway\OpenTelemetryBundle\Util\Utf8;
  */
 final class ContentRecorder
 {
+    /** @param list<string> $excluded */
     public function __construct(
         private readonly int $maxLength = 4096,
+        private readonly array $excluded = [],
     ) {
+    }
+
+    public function allows(string $field): bool
+    {
+        return !\in_array($field, $this->excluded, true);
     }
 
     /**
@@ -40,6 +49,10 @@ final class ContentRecorder
     public function input(array|string|object $input): array
     {
         if (\is_string($input)) {
+            if (!$this->allows('input_messages')) {
+                return [];
+            }
+
             return ['gen_ai.input.messages' => $this->encode([['role' => 'user', 'parts' => [$this->text($input)]]])];
         }
 
@@ -53,9 +66,12 @@ final class ContentRecorder
         $conversation = [];
         foreach ($messages as $message) {
             if ($message instanceof SystemMessage) {
+                if (!$this->allows('system_instructions')) {
+                    continue;
+                }
                 $content = $message->getContent();
                 $instructions[] = $this->text(\is_string($content) ? $content : $content->getTemplate());
-            } else {
+            } elseif ($this->allows('input_messages') && (!$message instanceof ToolCallMessage || $this->allows('tool_results'))) {
                 $conversation[] = $this->message($message);
             }
         }
@@ -71,6 +87,10 @@ final class ContentRecorder
      */
     public function output(ResultInterface $result, ?string $finishReason): array
     {
+        if (!$this->allows('output_messages')) {
+            return [];
+        }
+
         $message = ['role' => 'assistant', 'parts' => $this->resultParts($result)];
         if (null !== $finishReason) {
             $message['finish_reason'] = $finishReason;
@@ -82,7 +102,7 @@ final class ContentRecorder
     /** Arguments and results of tools. */
     public function value(mixed $value): string
     {
-        return $this->cut(\is_string($value) ? $value : $this->encode($value));
+        return $this->cut(\is_string($value) ? $value : $this->encode(\is_array($value) ? Redaction::structured($value) : $value));
     }
 
     /**
@@ -132,8 +152,8 @@ final class ContentRecorder
     {
         return match (true) {
             $content instanceof Text => $this->text($content->getText()),
-            $content instanceof Thinking => ['type' => 'reasoning', 'content' => $this->cut($content->getContent())],
-            $content instanceof ToolCall => ['type' => 'tool_call', 'id' => $content->getId(), 'name' => $content->getName(), 'arguments' => $this->value($content->getArguments())],
+            $content instanceof Thinking => ['type' => 'reasoning'] + ($this->allows('reasoning') ? ['content' => $this->cut($content->getContent())] : []),
+            $content instanceof ToolCall => ['type' => 'tool_call', 'id' => $content->getId(), 'name' => $content->getName()] + ($this->allows('tool_arguments') ? ['arguments' => $this->value($content->getArguments())] : []),
             // Images, documents and audio are named and never copied into a span.
             default => ['type' => 'blob', 'modality' => strtolower(ClassName::short($content::class))],
         };
@@ -149,6 +169,8 @@ final class ContentRecorder
 
     private function cut(string $text): string
     {
+        $text = UrlSanitizer::sanitizeText($text);
+
         return Utf8::cut($text, $this->maxLength).(\strlen($text) > $this->maxLength ? '…' : '');
     }
 

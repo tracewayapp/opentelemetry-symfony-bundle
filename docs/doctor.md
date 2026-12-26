@@ -16,8 +16,9 @@ with the configured headers. Without that package, it skips the HTTP probe.
 For gRPC it opens a TCP connection. That confirms the port is reachable,
 but leaves TLS, authentication and gRPC delivery untested.
 
-Once the probe succeeds, send a request to an instrumented route and look
-for the resulting trace in your backend.
+Once the probe succeeds, [send a test span](#send-a-test-span). Then request
+an instrumented route and look for its trace under your application's
+service name.
 
 ## Read the Report
 
@@ -54,8 +55,10 @@ samplers, set `OTEL_TRACES_SAMPLER_ARG` to a number between 0 and 1.
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `--format` | `text` | Select `text` or `json`. |
+| `-v`, `--verbose` | Off | Show check names and details in text output. JSON already includes both. |
+| `--production` | Off | Include deployment checks and fail on warnings by default. |
 | `--skip-network` | Off | Skip checks that perform network I/O. |
-| `--only` | All checks | Supply comma-separated check names. The command rejects an empty list or an unknown name before running checks. |
+| `--only` | Standard checks | Supply comma-separated check names, including individual deployment checks. The command rejects an empty list or an unknown name before running checks. |
 | `--fail-on` | `error` | Set the failure threshold. Use `warning` to flag warnings in CI. |
 | `--timeout` | `1.0` | Set a positive, finite probe timeout in seconds. |
 
@@ -64,6 +67,88 @@ To isolate service naming and endpoint configuration, run these checks.
 ```console
 $ php bin/console traceway:doctor --only=service_name,otlp_endpoint_configured
 ```
+
+## Check a Production Deployment
+
+Run the command with the environment and debug settings you plan to deploy.
+The `--production` option selects additional checks. Symfony still reads
+`APP_ENV` and `APP_DEBUG` as usual.
+
+```console
+$ APP_ENV=prod APP_DEBUG=0 php bin/console traceway:doctor --production -v
+```
+
+| Check | What it tells you |
+| --- | --- |
+| `production_runtime` | Whether the bundle is disabled or Symfony debug mode is on. The CLI can use a different PHP configuration from PHP-FPM. |
+| `exporter_timeout` | Which OTLP signals have an invalid timeout or allow more than 1,000 ms per attempt. Signal-specific settings take precedence. |
+| `outage_protection` | Whether the bundle registered OTLP/HTTP outage protection and how many seconds remain in each active cooldown. Reading the report leaves the cooldown unchanged. |
+| `log_correlation` | Whether the Monolog trace context processor is enabled and MonologBundle is registered. Check that your formatter includes `extra.trace_id` and `extra.span_id`. |
+
+The 1,000 ms threshold is a starting point for a nearby Collector. A
+PHP-FPM worker can still be busy exporting after it returns a response.
+Measure worker availability while the receiver is slow or unavailable.
+Set `OTEL_EXPORTER_OTLP_TIMEOUT` in **milliseconds** and review overrides
+for traces, metrics and logs. The doctor's `--timeout` only controls its
+own probe, in **seconds**.
+
+Use `--production --fail-on=error` if your deployment accepts warnings.
+Add `--skip-network` to inspect local configuration without probing the
+receiver.
+
+## Inspect Configuration and Instrumentation
+
+```console
+$ php bin/console traceway:debug:config
+$ php bin/console traceway:debug:instrumentation --format=json
+```
+
+`traceway:debug:config` shows selected bundle switches and SDK environment
+settings visible to this PHP process. It omits endpoints, header values,
+resource attributes and the service name. If `OTEL_CONFIG_FILE` is set,
+the command omits the SDK variables that the file replaces.
+
+`traceway:debug:instrumentation` counts instrumentation services registered
+while Symfony compiled the container. A zero count can mean an integration
+is disabled or its dependency is missing. A registration alone cannot
+confirm that your application calls that service or exports its spans.
+Neither debug command sends a probe.
+
+## Send a Test Span
+
+Use this command when you want to check how the receiver handles an actual
+trace. Start with a dry run to prepare the request locally.
+
+```console
+$ php bin/console traceway:test-export --skip-network
+$ php bin/console traceway:test-export --timeout=2 --format=json
+```
+
+The second command sends one `traceway.test-export` span under the service
+name `traceway-test`. It uses the trace endpoint, headers and TLS settings
+from the OTLP environment. It uses a separate HTTP client, skips the
+application's sampler, span processors and outage cooldown, and follows
+no redirects. Its timeout defaults to one second and accepts positive
+values up to 30 seconds. The command makes one attempt.
+
+Install `symfony/http-client` for the probe. The default `http/protobuf`
+protocol also needs the messages supplied by `open-telemetry/exporter-otlp`.
+You can use `http/json` too. The command declines to send when Traceway or
+the SDK is disabled, when the trace exporter is outside OTLP/HTTP, or when
+`OTEL_CONFIG_FILE` supplies the destination.
+
+After an [OTLP acknowledgement][otlp] the command prints the trace ID.
+Search your backend for that ID to verify storage. A Collector can accept
+a span and later drop it in a processor or fail to forward it. If you see
+a warning, check the Collector logs. The command keeps response text out
+of the report.
+
+The two debug commands and `traceway:test-export` accept `--format=text`
+and `--format=json`. Their JSON contains `version`, `exit_code`, `message`
+and `details`. Exit code `0` means success, including a dry run with
+`details.skipped` set to `true`. An unsupported configuration, transport
+failure, invalid acknowledgement or rejected span returns `1`. Invalid
+format and timeout values return `2`.
 
 ## CI Usage
 
@@ -84,11 +169,11 @@ fail a report.
 | `warning` | Warnings and errors |
 | `info` | Informational findings, warnings and errors |
 
-In 4.3, `--skip-network` and `--format=json` both suppress the command's
-own console span. This prevents an extra export from contacting the
-receiver or appending a span to your JSON. Use `--skip-network` to suppress
-the connectivity probe itself. Other application listeners and exporters
-can still run.
+The bundle suppresses the doctor's console span with `--skip-network`,
+`--format=json` or `--production`. It also suppresses the console span for
+both debug commands and `traceway:test-export`. Use `--skip-network` to
+skip the probe itself. Other application listeners and exporters can still
+run.
 
 The JSON document has three top-level fields.
 
@@ -206,7 +291,10 @@ services:
 Implement `NetworkCheckInterface` for a check that contacts another service.
 This lets the runner honor `--skip-network`. Use
 `$context->networkTimeoutSeconds` to respect the requested timeout.
+Implement `ProductionCheckInterface` to run a check only with
+`--production` or an explicit `--only` selection.
 
 [fpm]: ../DEPLOYMENT.md#php-fpm
+[otlp]: https://opentelemetry.io/docs/specs/otlp/#otlphttp-response
 [env]: configuration.md#environment-variables
 [xray]: aws-xray.md

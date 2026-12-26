@@ -275,15 +275,12 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     protected function isEnabled(): bool
     {
-        if (!$this->getTracer()->isEnabled()) {
-            return false;
-        }
-
         $context = Context::getCurrent();
         $parent = Span::fromContext($context);
 
         return !SampledOut::is($parent)
-            && (!$this->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)));
+            && (!$this->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)))
+            && $this->getTracer()->isEnabled();
     }
 
     protected function getTracer(): TracerInterface

@@ -30,6 +30,7 @@ final class TracedToolbox implements ToolboxInterface, ResetInterface
         private readonly bool $isTraced = true,
         private readonly ?GenAiMetrics $metrics = null,
         private readonly ?ContentRecorder $content = null,
+        private readonly ?ContentPolicy $policy = null,
     ) {
     }
 
@@ -61,7 +62,7 @@ final class TracedToolbox implements ToolboxInterface, ResetInterface
 
     private function traced(ToolCall $toolCall): ToolResult
     {
-        $content = $this->content ?? Capture::current()?->ai;
+        $content = $this->policy?->denied() ? null : ($this->content ?? Capture::current()?->ai);
         $start = hrtime(true);
         $dimensions = [GenAi::OPERATION => 'execute_tool', GenAi::TOOL => $toolCall->getName(), GenAi::AGENT => $this->agentName];
 
@@ -71,14 +72,14 @@ final class TracedToolbox implements ToolboxInterface, ResetInterface
             ->setAttribute('gen_ai.tool.type', 'function')
             ->setAttribute('gen_ai.tool.call.id', $toolCall->getId())
             ->startSpan();
-        if (null !== $content && $span->isRecording()) {
+        if ($content?->allows('tool_arguments') && $span->isRecording()) {
             $span->setAttribute('gen_ai.tool.call.arguments', $content->value($toolCall->getArguments()));
         }
         $open = OpenSpan::activate($this, $span);
 
         try {
             $result = $this->toolbox->execute($toolCall);
-            if (null !== $content && $span->isRecording()) {
+            if ($content?->allows('tool_results') && $span->isRecording()) {
                 $span->setAttribute('gen_ai.tool.call.result', $content->value($result->getResult()));
             }
 

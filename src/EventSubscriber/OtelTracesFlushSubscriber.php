@@ -10,11 +10,17 @@ use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Traceway\OpenTelemetryBundle\Util\ExceptionSignal;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /** Exports finished spans after the response, since the SDK would do it during a later request of a worker. */
 final class OtelTracesFlushSubscriber implements EventSubscriberInterface
 {
     use FlushesIdleWorkerTrait;
+
+    public function __construct(private readonly ?OtelLoggerFlushSubscriber $exceptionLogs = null)
+    {
+    }
 
     /**
      * @return array<string, array{0: string, 1: int}>
@@ -44,7 +50,12 @@ final class OtelTracesFlushSubscriber implements EventSubscriberInterface
                 $provider->forceFlush();
             }
         } catch (\Throwable $e) {
-            error_log(\sprintf('OtelTracesFlushSubscriber: forceFlush failed: %s', $e->getMessage()));
+            error_log(\sprintf('OtelTracesFlushSubscriber: forceFlush failed: %s', SpanFailure::text($e->getMessage())));
+        }
+
+        // With Monolog export enabled, its own subscriber already flushes the same provider.
+        if (null !== $this->exceptionLogs && null !== ExceptionSignal::mode()) {
+            $this->exceptionLogs->flush();
         }
     }
 }

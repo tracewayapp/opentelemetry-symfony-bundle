@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
-from statistics import quantiles
+from statistics import median, quantiles
 from threading import local
 from time import monotonic, sleep
 
@@ -73,8 +73,13 @@ for samples in workers.values():
     assert len(samples) >= 10
     assert all(b[0] == a[0] + 1 for a, b in zip(samples, samples[1:])), "Missing worker response"
     assert samples[-1][1] <= samples[len(samples) // 2][1] + 8 * 1024**2, "Heap growth"
-    print("Live PHP bytes after GC at midpoint and penultimate request:",
-          samples[len(samples) // 2][2], samples[-1][2])
+    # Compare windows, so the last request type and a periodic metric flush do not bias the result.
+    window = min(500, len(samples) // 5)
+    mid = len(samples) // 2
+    baseline = median(row[2] for row in samples[mid - window:mid])
+    final = median(row[2] for row in samples[-window:])
+    print("Median live PHP bytes after GC at midpoint and end:", baseline, final)
+    assert final <= baseline + 1024**2, "Retained PHP memory grew by more than 1 MiB"
 times = quantiles([r[3] for r in results[50:]], n=100)
 print(f"{COUNT} responses, p50 {times[49]:.2f} ms, p95 {times[94]:.2f} ms, p99 {times[98]:.2f} ms")
 print("Requests and peak allocated bytes per worker", [(len(v), max(h for _, h, _ in v)) for v in workers.values()])

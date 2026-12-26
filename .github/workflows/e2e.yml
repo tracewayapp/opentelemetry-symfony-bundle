@@ -4,6 +4,9 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '25 2 * * 1'
 
 permissions:
   contents: read
@@ -36,12 +39,18 @@ jobs:
         run: bash e2e/failures.sh
 
   conformance:
-    name: Semantic conventions${{ matrix.extensions && ' (ext-protobuf)' || '' }}
+    name: Semantic conventions (${{ matrix.signal || 'events' }})${{ matrix.extensions && ' (ext-protobuf)' || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         extensions: ['', 'protobuf']
+        signal: ['']
+        include:
+          - extensions: ''
+            signal: logs
+          - extensions: ''
+            signal: logs/dup
     steps:
       - uses: actions/checkout@v7
 
@@ -52,6 +61,8 @@ jobs:
           coverage: none
 
       - name: Check all telemetry with Weaver
+        env:
+          OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN: ${{ matrix.signal }}
         run: bash e2e/conformance/run.sh
 
   worker:
@@ -69,3 +80,39 @@ jobs:
       - run: bash e2e/worker/run.sh
         env:
           PROTOCOL: ${{ matrix.protocol }}
+
+  compatibility:
+    name: Upgrade and performance against 4.2.1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: pdo_sqlite
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - name: Consume a queued message and compare the same workload
+        run: |
+          mkdir "$RUNNER_TEMP/stable"
+          git archive v4.2.1 src | tar -x -C "$RUNNER_TEMP/stable"
+          python3 e2e/performance/check.py "$RUNNER_TEMP/stable"
+
+  worker-soak:
+    name: 100,000 requests through persistent workers
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+      - run: bash e2e/worker/run.sh
+        env:
+          REQUESTS: '100000'
+          KEEP_ALIVE: '1'
+          PROTOCOL: http/protobuf

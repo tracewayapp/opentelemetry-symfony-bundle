@@ -102,6 +102,29 @@ services:
             - { name: console.command, command: 'traceway:doctor|debug:traceway', description: 'Diagnose Traceway OpenTelemetry configuration and wiring' }
     Traceway\OpenTelemetryBundle\Command\DoctorCommand: '@open_telemetry.doctor.command'
 
+    open_telemetry.command.debug_config:
+        class: Traceway\OpenTelemetryBundle\Command\DebugConfigCommand
+        arguments:
+            $runner: '@open_telemetry.doctor.check_runner'
+        tags:
+            - { name: console.command, command: 'traceway:debug:config', description: 'Show selected bundle and SDK settings without secrets' }
+    Traceway\OpenTelemetryBundle\Command\DebugConfigCommand: '@open_telemetry.command.debug_config'
+
+    open_telemetry.command.debug_instrumentation:
+        class: Traceway\OpenTelemetryBundle\Command\DebugInstrumentationCommand
+        tags:
+            - { name: console.command, command: 'traceway:debug:instrumentation', description: 'List instrumentation registered in the Symfony container' }
+    Traceway\OpenTelemetryBundle\Command\DebugInstrumentationCommand: '@open_telemetry.command.debug_instrumentation'
+
+    open_telemetry.command.test_export:
+        class: Traceway\OpenTelemetryBundle\Command\TestExportCommand
+        arguments:
+            $env: '@open_telemetry.doctor.env_reader'
+            $enabled: '%open_telemetry.enabled%'
+        tags:
+            - { name: console.command, command: 'traceway:test-export', description: 'Send one synthetic span to the OTLP/HTTP trace receiver' }
+    Traceway\OpenTelemetryBundle\Command\TestExportCommand: '@open_telemetry.command.test_export'
+
     open_telemetry.doctor.check_runner:
         class: Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckRunner
         arguments:
@@ -120,6 +143,26 @@ services:
         class: Traceway\OpenTelemetryBundle\Command\Doctor\Support\EnvReader
     Traceway\OpenTelemetryBundle\Command\Doctor\Support\EnvReader: '@open_telemetry.doctor.env_reader'
     Traceway\OpenTelemetryBundle\Command\Doctor\Support\EnvReaderInterface: '@open_telemetry.doctor.env_reader'
+
+    open_telemetry.doctor.check.production.runtime:
+        class: Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\RuntimeCheck
+        tags: [traceway.doctor.check]
+    Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\RuntimeCheck: '@open_telemetry.doctor.check.production.runtime'
+
+    open_telemetry.doctor.check.production.exporter_timeout:
+        class: Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\ExporterTimeoutCheck
+        tags: [traceway.doctor.check]
+    Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\ExporterTimeoutCheck: '@open_telemetry.doctor.check.production.exporter_timeout'
+
+    open_telemetry.doctor.check.production.log_correlation:
+        class: Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\LogCorrelationCheck
+        tags: [traceway.doctor.check]
+    Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\LogCorrelationCheck: '@open_telemetry.doctor.check.production.log_correlation'
+
+    open_telemetry.doctor.check.production.outage_protection:
+        class: Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\OutageProtectionCheck
+        tags: [traceway.doctor.check]
+    Traceway\OpenTelemetryBundle\Command\Doctor\Check\Production\OutageProtectionCheck: '@open_telemetry.doctor.check.production.outage_protection'
 
     open_telemetry.doctor.check.runtime.protobuf_extension:
         class: Traceway\OpenTelemetryBundle\Command\Doctor\Check\Runtime\ProtobufExtensionCheck

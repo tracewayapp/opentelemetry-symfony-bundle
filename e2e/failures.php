@@ -57,7 +57,42 @@ $second = $check('the next process knows about the outage and does not wait', ru
 if ($second > $first - 0.3) {
     $failures[] = sprintf('the outage was not remembered: %.2f s for the first process, %.2f s for the next', $first, $second);
 }
+$address = stream_socket_get_name($silent, false);
 fclose($silent);
+
+// Bring the same endpoint back and age the real cross-process marker without sleeping through the cooldown.
+$marker = __DIR__.'/var/cache/protected/otel_outage_'.hash('xxh128', $silentEndpoint);
+$received = __DIR__.'/var/recovered.exports';
+file_put_contents($received, '');
+$discard = ['file', '/dev/null', 'w'];
+$receiver = proc_open([PHP_BINARY, '-S', $address, __DIR__.'/recovered-collector.php'], [1 => $discard, 2 => $discard], $pipes);
+try {
+    for ($i = 0; $i < 50; ++$i) {
+        if ($ready = @stream_socket_client('tcp://'.$address, $errno, $message, 0.1)) {
+            fclose($ready);
+            break;
+        }
+        usleep(20000);
+    }
+    if (!is_file($marker) || !touch($marker, time() - 3600)) {
+        $failures[] = 'missing outage marker';
+    }
+    $check('one process probes the recovered collector', runScenario($protected), 2.0);
+    clearstatcache(true, $marker);
+    if (is_file($marker) || !filesize($received)) {
+        $failures[] = 'the recovery probe did not deliver spans and clear the marker';
+    }
+    $firstSize = filesize($received);
+    $check('exports continue after recovery', runScenario($protected), 2.0);
+    clearstatcache(true, $received);
+    if (filesize($received) <= $firstSize) {
+        $failures[] = 'the following export did not reach the collector';
+    }
+} finally {
+    proc_terminate($receiver);
+    proc_close($receiver);
+    unlink($received);
+}
 
 $check('a malformed OTEL_RESOURCE_ATTRIBUTES next to sdk.resource_attributes', runScenario(['OTEL_EXPORTER_OTLP_ENDPOINT' => $closed, 'E2E_KERNEL_ENV' => 'protected', 'OTEL_RESOURCE_ATTRIBUTES' => 'garbage,=,x==y']), 5.0);
 

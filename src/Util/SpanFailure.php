@@ -31,14 +31,33 @@ final class SpanFailure
      */
     public static function recordException(SpanInterface $span, \Throwable $e, array $replace = []): void
     {
-        if (!$span->isRecording()) {
+        $mode = ExceptionSignal::mode();
+        if (!$span->isRecording() && (null === $mode || !$span->getContext()->isValid())) {
             return;
         }
 
-        $span->recordException($e, [
+        $attributes = self::attributes($e, $replace);
+        if ('logs' !== $mode && $span->isRecording()) {
+            $span->recordException($e, $attributes);
+        }
+        if (null !== $mode) {
+            ExceptionSignal::emit($span, $e, $attributes);
+        }
+    }
+
+    /**
+     * @param array<string, string> $replace
+     *
+     * @return array<non-empty-string, string>
+     */
+    public static function attributes(\Throwable $e, array $replace = []): array
+    {
+        // The SDK stack trace includes the message of the exception and all previous exceptions.
+        return [
             ExceptionAttributes::EXCEPTION_MESSAGE => self::text($e->getMessage(), $replace),
-            ExceptionAttributes::EXCEPTION_STACKTRACE => self::text(StackTraceFormatter::format($e), $replace),
-        ]);
+            ExceptionAttributes::EXCEPTION_STACKTRACE => Redaction::sensitive('exception.stacktrace') || Redaction::sensitive('exception.message')
+                ? Redaction::MASK : self::text(StackTraceFormatter::format($e), $replace),
+        ];
     }
 
     /**
@@ -61,6 +80,6 @@ final class SpanFailure
     {
         unset($replace['']);
 
-        return UrlSanitizer::sanitizeText([] === $replace ? $text : strtr($text, $replace));
+        return Redaction::field('exception.message', [] === $replace ? $text : strtr($text, $replace));
     }
 }

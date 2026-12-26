@@ -30,6 +30,22 @@ Review the output for sensitive values before sharing it. Use literal values
 for switches that determine which services Symfony registers. You can use
 `%env(...)%` for runtime values such as exporter credentials.
 
+## Disabling Automatic Instrumentation
+
+In 4.4, use a literal `false` to remove the automatic subscribers, client
+decorators and middleware when Symfony compiles the container.
+
+```yaml
+# config/packages/test/open_telemetry.yaml
+open_telemetry:
+    enabled: false
+```
+
+Rebuild the cache and restart long-running workers after a change. Manual
+tracing and any configured manual metrics services remain available to
+application code. The bundle skips its SDK setup. Composer can still load
+the SDK independently if you set `OTEL_PHP_AUTOLOAD_ENABLED=true`.
+
 ## Find an Option
 
 | Task | Section |
@@ -37,7 +53,7 @@ for switches that determine which services Symfony registers. You can use
 | Connect to a Collector | [Environment variables][env], [SDK settings][sdk], [outage protection][outage] |
 | Decide which spans to keep | [Tracing][tracing], [sampling][sampling], [performance guide][performance] |
 | Inspect a request | [Request details][request], [kernel events][kernel], [trace links][links] |
-| Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache] |
+| Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache], [Lock](#symfony-lock) |
 | Trace background work | [Console][console], [Messenger][messenger], [Scheduler and Mailer][scheduler] |
 | Trace templates or model calls | [Twig][twig], [Symfony AI][ai] |
 | Export other signals | [Logs][logs], [metrics][metrics] |
@@ -425,6 +441,20 @@ through Messenger, delivery appears in the worker. Leave
 `traces.mailer.record_subject` disabled unless you've reviewed the subjects
 for personal data.
 
+## Symfony Lock
+
+Install `symfony/lock`, configure [a Symfony lock store](https://symfony.com/doc/current/lock.html)
+and set `traces.lock.enabled: true`. The bundle instruments the default and
+named Symfony factories. Under an active trace, a call to `acquire()` or
+`acquireRead()` produces a `lock.acquire` span. The duration includes time
+waiting for the lock. It ends when the call returns or throws.
+
+Use `traceway.lock.mode`, `traceway.lock.blocking` and
+`traceway.lock.acquired` to distinguish contention from a store error.
+A busy lock can return `false` without an error. An exception sets the
+error status and records its class. The span omits the resource name
+and exception message. Release and refresh calls produce no spans.
+
 ## Doctrine DBAL
 
 Start with the query count and total duration on the main span. If you need
@@ -443,6 +473,7 @@ open_telemetry:
 
 | Option under `traces.doctrine` | Default | Effect |
 | --- | --- | --- |
+| `connections` | `[]` | Limit tracing to these DoctrineBundle connection names. An empty list includes every connection. |
 | `only_with_parent` | `true` | Skip statements outside an active parent. A long-running command's own span doesn't qualify, which keeps idle polling out of traces. |
 | `min_duration_ms` | `0` | Keep slower statements and failures. Faster statements still contribute to the main span's totals. |
 | `max_spans_per_trace` | `0` | Zero allows unlimited DB spans. The active parent records `traceway.db.spans_dropped` when the limit is reached. |
@@ -453,6 +484,29 @@ open_telemetry:
 With kernel tracing enabled, a controller span can carry the dropped count.
 Look across the trace for the last reported total. The separate
 `traces.max_spans_per_trace` limit applies across integrations.
+
+### Selecting Connections
+
+Set `traces.doctrine.connections` and `metrics.doctrine.connections`
+independently. For example, trace only the primary database and measure
+both the primary and the reporting database.
+
+```yaml
+# config/packages/open_telemetry.yaml
+open_telemetry:
+    traces:
+        doctrine:
+            connections: [primary]
+    metrics:
+        enabled: true
+        doctrine:
+            enabled: true
+            connections: [primary, reporting]
+```
+
+Use the names under `doctrine.dbal.connections`. The bundle passes them
+to DoctrineBundle's middleware registration. Manually created connections
+use the middleware you pass to DBAL.
 
 ### Naming the Trace in the Database
 
@@ -528,6 +582,11 @@ record unredacted prompts, answers, tool arguments and results. The default
 [diagnostic capture][diagnostics] separately. You can collect
 [AI metrics][ai-metrics] without recording content.
 
+Use `excluded_routes`, `excluded_commands`, `excluded_messages` and
+`excluded_content` under `traces.ai` to limit which conversations and
+content groups can leave your application. The [privacy guide](privacy.md)
+explains how these settings interact with diagnostics.
+
 ## Logs
 
 Monolog correlation adds `trace_id`, `span_id` and `trace_flags` to records
@@ -576,6 +635,10 @@ credentials, sampling rates and data limits before enabling either feature.
 
 ## What Leaves Your Application
 
+Add field names to `privacy.redacted_fields` to mask them in structured
+data. See [Protecting Sensitive Data](privacy.md) for the scope of the
+rules and the limits of free-text redaction.
+
 - **Trace context.** By default outbound calls can carry trace context and
   baggage to any host. Use `traces.http_client.propagate_to` to restrict
   destinations. Redirects handled inside a transport can preserve headers.
@@ -602,7 +665,7 @@ host exclusions under `metrics` if you want to suppress both signals.
 
 ## Complete Defaults
 
-These are the defaults for the 4.3 branch. Use the smaller examples above
+These are the defaults for the 4.4 development branch. Use the smaller examples above
 to override individual settings. In particular, a copied `enabled: false`
 keeps an optional section disabled even when you add other options.
 
@@ -611,6 +674,9 @@ keeps an optional section disabled even when you add other options.
 
 ```yaml
 open_telemetry:
+    enabled: true
+    privacy:
+        redacted_fields: []
     diagnostics:
         enabled: false
         token: ''
@@ -671,8 +737,11 @@ open_telemetry:
             root_spans: false
             all_buses: false
             excluded_messages: []
+        lock:
+            enabled: false
         doctrine:
             enabled: true
+            connections: []
             record_statements: false
             only_with_parent: true
             min_duration_ms: 0
@@ -695,6 +764,10 @@ open_telemetry:
         ai:
             enabled: true
             record_content: false
+            excluded_routes: []
+            excluded_commands: []
+            excluded_messages: []
+            excluded_content: []
             max_content_length: 4096
         kernel:
             enabled: false
@@ -713,8 +786,10 @@ open_telemetry:
             enabled: false
             all_buses: false
             excluded_queues: []
+            worker: false
         doctrine:
             enabled: false
+            connections: []
         http_server:
             enabled: false
             excluded_paths: []

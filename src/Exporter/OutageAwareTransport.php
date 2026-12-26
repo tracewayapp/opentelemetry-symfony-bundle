@@ -50,7 +50,10 @@ final class OutageAwareTransport implements TransportInterface
         try {
             $future = $this->transport->send($payload, $cancellation);
             $future->await();
-            $this->marker?->clear();
+            if ($this->marker?->isProbe()) {
+                $this->marker->clear();
+                Health::record('export.recovered');
+            }
         } catch (\Throwable $e) {
             Health::record('export.failure');
             // A wrong token or path fails the next export too, so only a refusal of this one payload counts as the collector being up.

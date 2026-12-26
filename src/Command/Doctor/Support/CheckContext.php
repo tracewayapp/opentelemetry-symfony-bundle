@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Command\Doctor\Support;
 use OpenTelemetry\SDK\Common\Configuration\Defaults;
 use OpenTelemetry\SDK\Common\Configuration\KnownValues;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
+use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 
 final class CheckContext
 {
@@ -34,6 +35,41 @@ final class CheckContext
             ?? $this->env->get('OTEL_EXPORTER_OTLP_PROTOCOL');
 
         return null === $value ? null : strtolower($value);
+    }
+
+    public function sdkDisabled(): bool
+    {
+        return 'true' === strtolower($this->env->get('OTEL_SDK_DISABLED') ?? '');
+    }
+
+    public function otlpTimeoutMs(string $signal): ?int
+    {
+        $raw = $this->env->get('OTEL_EXPORTER_OTLP_'.strtoupper($signal).'_TIMEOUT')
+            ?? $this->env->get('OTEL_EXPORTER_OTLP_TIMEOUT')
+            ?? (string) Defaults::OTEL_EXPORTER_OTLP_TIMEOUT;
+        $ms = filter_var($raw, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        return false === $ms ? null : $ms;
+    }
+
+    /** @return array<string, int|null> Seconds remaining per HTTP signal, null if the transport has no protection. */
+    public function cooldowns(): array
+    {
+        if ($this->sdkDisabled() || $this->env->has('OTEL_CONFIG_FILE')) {
+            return [];
+        }
+
+        $seconds = [];
+        foreach ($this->otlpProtocols() as $signal => $protocol) {
+            if ('grpc' !== $protocol) {
+                $endpoint = $this->env->get('OTEL_EXPORTER_OTLP_'.strtoupper($signal).'_ENDPOINT')
+                    ?? $this->env->get('OTEL_EXPORTER_OTLP_ENDPOINT')
+                    ?? Defaults::OTEL_EXPORTER_OTLP_ENDPOINT;
+                $seconds[$signal] = OutageAwareTransportFactory::remainingCooldown($endpoint);
+            }
+        }
+
+        return $seconds;
     }
 
     /** @return array<string, string> Effective OTLP transport protocol by signal. */

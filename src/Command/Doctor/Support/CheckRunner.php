@@ -8,6 +8,7 @@ use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Check\ProductionCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 
 final class CheckRunner
@@ -21,19 +22,27 @@ final class CheckRunner
     ) {
     }
 
-    /** @param list<string> $only */
-    public function run(bool $skipNetwork, array $only = [], float $networkTimeoutSeconds = 1.0): RunReport
+    public function context(bool $skipNetwork, float $networkTimeoutSeconds = 1.0): CheckContext
     {
-        $context = new CheckContext(
+        return new CheckContext(
             $this->params,
             $this->env,
             $this->globals,
             $skipNetwork,
             $networkTimeoutSeconds,
         );
+    }
 
+    /** @param list<string> $only */
+    public function run(bool $skipNetwork, array $only = [], float $networkTimeoutSeconds = 1.0, bool $production = false): RunReport
+    {
+        $context = $this->context($skipNetwork, $networkTimeoutSeconds);
         $completed = [];
         foreach ($this->selectChecks($only) as $check) {
+            if (!$production && [] === $only && $check instanceof ProductionCheckInterface) {
+                continue;
+            }
+
             if ($skipNetwork && $check instanceof NetworkCheckInterface) {
                 $completed[] = new CompletedCheck(
                     $check->name(),
@@ -61,12 +70,9 @@ final class CheckRunner
             } catch (\Throwable $e) {
                 $result = CheckResult::error(
                     $check->name(),
-                    \sprintf('Check threw %s: %s', $e::class, $e->getMessage()),
-                    'Review the exception and remove sensitive data before sharing the report.',
-                    [
-                        'exception_class' => $e::class,
-                        'exception_message' => $e->getMessage(),
-                    ],
+                    \sprintf('Check threw %s.', $e::class),
+                    'Review the failing check locally. Exception messages can include credentials.',
+                    ['exception_class' => $e::class],
                 );
             }
 

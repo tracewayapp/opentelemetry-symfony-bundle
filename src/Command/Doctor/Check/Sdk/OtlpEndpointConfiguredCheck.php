@@ -8,6 +8,7 @@ use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckGroup;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Support\TraceHttpProbe;
 
 final class OtlpEndpointConfiguredCheck implements SdkEnvironmentCheckInterface
 {
@@ -40,6 +41,8 @@ final class OtlpEndpointConfiguredCheck implements SdkEnvironmentCheckInterface
         $generic = $context->env->get('OTEL_EXPORTER_OTLP_ENDPOINT');
 
         if (null !== $specific) {
+            $specific = TraceHttpProbe::displayEndpoint($specific);
+
             return CheckResult::ok(
                 $this->name(),
                 \sprintf('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = %s', $specific),
@@ -48,6 +51,8 @@ final class OtlpEndpointConfiguredCheck implements SdkEnvironmentCheckInterface
         }
 
         if (null !== $generic) {
+            $generic = TraceHttpProbe::displayEndpoint($generic);
+
             return CheckResult::ok(
                 $this->name(),
                 \sprintf('OTEL_EXPORTER_OTLP_ENDPOINT = %s', $generic),

@@ -118,17 +118,27 @@ final class OtlpEndpointReachabilityCheckTest extends TestCase
     public function testErrorOnTransportException(): void
     {
         $http = new MockHttpClient(static function (): MockResponse {
-            throw new TransportException('Could not resolve host');
+            throw new TransportException('Could not resolve host with private credentials');
         });
         $check = new OtlpEndpointReachabilityCheck($http);
 
         $result = $check->run(CheckTestHelper::context([
-            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://nope.invalid:4318',
+            'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://private:private@nope.invalid:4318/private?custom=private',
         ]));
 
         self::assertSame(Status::Error, $result->status);
         self::assertStringContainsString('Could not resolve host', $result->message);
+        self::assertStringNotContainsString('private', json_encode($result, \JSON_THROW_ON_ERROR));
         self::assertNotNull($result->remediation);
+    }
+
+    public function testDisabledSdkOrBundleNeverContactsTheReceiver(): void
+    {
+        $client = new MockHttpClient();
+        $check = new OtlpEndpointReachabilityCheck($client);
+        self::assertSame(Status::Skipped, $check->run(CheckTestHelper::context(['OTEL_SDK_DISABLED' => 'true']))->status);
+        self::assertSame(Status::Skipped, $check->run(CheckTestHelper::context(params: ['open_telemetry.enabled' => false]))->status);
+        self::assertSame(0, $client->getRequestsCount());
     }
 
     public function testSignalSpecificEndpointOverridesGeneric(): void

@@ -19,6 +19,7 @@ create directly with `new` can bypass service decoration.
 | Scheduler | `CONSUMER` | Task, schedule, trigger, next run and cancellation |
 | Mailer | `PRODUCER`, `CLIENT` | Message creation and transport delivery, recipient count, message ID and transport selection |
 | Doctrine DBAL 3.6+ and 4.x | `CLIENT` | Queries, affected tables, transactions and connection failures. SQL text is opt-in. |
+| Symfony Lock | `INTERNAL` | [Lock acquisition](configuration.md#symfony-lock) time and outcome when enabled |
 | Symfony Cache | `INTERNAL` | Reads, hits, misses, deletes, clears and tag invalidation. [PSR-6 operations][cache] are opt-in. |
 | Twig | `INTERNAL` | Template names and nested renders |
 | Symfony AI | `CLIENT`, `INTERNAL` | Agents, model calls, token usage, streamed results and tool calls. [Content capture][ai] is opt-in. |
@@ -95,6 +96,10 @@ To propagate context in a `Server-Timing` response header instead, install
 such header by default.
 
 ## Find Your Next Step
+
+- Review [4.4 changes and verification](4.4.md), including the worker
+  tests and the checks for deployments upgrading from 4.2.1.
+- [Protect sensitive data](privacy.md) before turning on content capture.
 
 - **Configure the application.** See the [configuration reference][config],
   [metrics guide][metrics] and [AWS X-Ray setup][xray].

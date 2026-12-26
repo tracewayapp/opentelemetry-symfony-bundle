@@ -25,6 +25,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\ClassName;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
@@ -155,7 +156,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
             $idStamp = $envelope->last(TransportMessageIdStamp::class);
             $messageId = $idStamp?->getId();
             if (\is_scalar($messageId) && '' !== (string) $messageId) {
-                $span->setAttribute('messaging.message.id', (string) $messageId);
+                $span->setAttribute('messaging.message.id', Redaction::field('messaging.message.id', (string) $messageId));
             }
 
             return $envelope;
@@ -195,8 +196,8 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
         /** @var TraceContextStamp|null $stamp */
         $stamp = $envelope->last(TraceContextStamp::class);
-        if (null !== $stamp) {
-            $extracted = Globals::propagator()->extract($stamp->getHeaders());
+        if (null !== $stamp && [] !== $stamp->getHeaders()) {
+            $extracted = Globals::propagator()->extract($stamp->getHeaders(), null, $parentContext);
             if ($isBatchFlush) {
                 // Its messages come from different traces, which the links added below lead to.
             } elseif (TraceStamp::LINK === $strategy) {
@@ -229,7 +230,7 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         $idStamp = $envelope->last(TransportMessageIdStamp::class);
         $messageId = $idStamp?->getId();
         if (\is_scalar($messageId) && '' !== (string) $messageId) {
-            $builder->setAttribute('messaging.message.id', (string) $messageId);
+            $builder->setAttribute('messaging.message.id', Redaction::field('messaging.message.id', (string) $messageId));
         }
 
         $retryCount = $envelope->last(RedeliveryStamp::class)?->getRetryCount() ?? 0;
@@ -258,6 +259,9 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
             return $envelope;
         } catch (\Throwable $e) {
+            if (!$isBatchFlush && null !== $envelope->last(ConsumedByWorkerStamp::class)) {
+                FailedMessageContext::remember($e, $span);
+            }
             SpanFailure::record($span, $e, ScheduledRun::commandLines($envelope->getMessage()));
 
             throw $e;
@@ -289,6 +293,9 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
     {
         return ObservedAckStamp::replaceIn($envelope, function (?\Throwable $e) use ($open): void {
             ++$this->settledInBatch;
+            if (null !== $e) {
+                FailedMessageContext::remember($e, $open->span);
+            }
 
             if ($open->span !== $this->processing) {
                 $this->processing?->addLink($open->span->getContext());
@@ -302,7 +309,8 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
 
     private static function withTraceContext(Envelope $envelope): Envelope
     {
-        if (null !== $envelope->last(TraceContextStamp::class)) {
+        $stamp = $envelope->last(TraceContextStamp::class);
+        if (null !== $stamp && [] !== $stamp->getHeaders()) {
             return $envelope;
         }
 
@@ -310,7 +318,14 @@ final class OpenTelemetryMiddleware implements MiddlewareInterface, ResetInterfa
         Globals::propagator()->inject($carrier);
         $headers = array_filter((array) $carrier, static fn (mixed $value, mixed $key): bool => \is_string($key) && \is_string($value), \ARRAY_FILTER_USE_BOTH);
 
-        return [] === $headers ? $envelope : $envelope->with(new TraceContextStamp($headers, microtime(true)));
+        if ([] === $headers) {
+            return $envelope;
+        }
+        if (null !== $stamp) {
+            $envelope = $envelope->withoutAll(TraceContextStamp::class);
+        }
+
+        return $envelope->with(new TraceContextStamp($headers, $stamp?->getSentAt() ?? microtime(true)));
     }
 
     private function isConsuming(Envelope $envelope): bool

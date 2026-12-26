@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Monolog;
 use Monolog\LogRecord;
 use Monolog\Processor\ProcessorInterface;
 use OpenTelemetry\API\Trace\Span;
+use Traceway\OpenTelemetryBundle\Messenger\FailedMessageContext;
 
 /**
  * Injects the current OpenTelemetry trace_id and span_id into every Monolog log record.
@@ -16,7 +17,8 @@ final class TraceContextProcessor implements ProcessorInterface
 {
     public function __invoke(LogRecord $record): LogRecord
     {
-        $spanContext = Span::getCurrent()->getContext();
+        $failed = FailedMessageContext::forException($record->context['exception'] ?? null);
+        $spanContext = (null === $failed ? Span::getCurrent() : Span::fromContext($failed))->getContext();
 
         if (!$spanContext->isValid()) {
             return $record;

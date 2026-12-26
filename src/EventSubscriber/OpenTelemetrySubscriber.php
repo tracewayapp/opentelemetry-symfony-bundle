@@ -40,6 +40,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\WhenFreed;
 use Traceway\OpenTelemetryBundle\Routing\RouteTemplateResolver;
 use Traceway\OpenTelemetryBundle\Util\CapturedHeaders;
 use Traceway\OpenTelemetryBundle\Util\FragmentFailure;
+use Traceway\OpenTelemetryBundle\Util\HeaderBagGetter;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
@@ -139,11 +140,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         $parentContext = Context::getCurrent();
 
         if ($event->isMainRequest()) {
-            $carrier = array_map(
-                static fn (array $values): string => $values[0] ?? '',
-                array_change_key_case($request->headers->all(), \CASE_LOWER),
-            );
-            $parentContext = Globals::propagator()->extract($carrier);
+            $parentContext = Globals::propagator()->extract($request->headers, new HeaderBagGetter());
 
             $requestTime = $request->server->get('REQUEST_TIME_FLOAT');
             if (null !== $requestTime && is_numeric($requestTime)) {

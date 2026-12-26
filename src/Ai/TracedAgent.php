@@ -32,6 +32,7 @@ final class TracedAgent implements AgentInterface, ResetInterface
         private readonly string $tracerName = 'opentelemetry-symfony',
         private readonly bool $isTraced = true,
         private readonly ?GenAiMetrics $metrics = null,
+        private readonly ?ContentPolicy $policy = null,
     ) {
     }
 
@@ -42,10 +43,11 @@ final class TracedAgent implements AgentInterface, ResetInterface
             return $execution;
         }
 
+        $denied = $this->policy?->denied() ?? false;
         $cancellation = new Cancellation();
 
         // An agent only runs while its execution is read.
-        return new Execution(fn (): \Generator => $this->run($cancellation->forward($execution)), $execution->isStreamed(), $cancellation);
+        return new Execution(fn (): \Generator => $this->run($cancellation->forward($execution), $denied), $execution->isStreamed(), $cancellation);
     }
 
     public function getName(): string
@@ -62,7 +64,7 @@ final class TracedAgent implements AgentInterface, ResetInterface
         }
     }
 
-    private function run(ExecutionInterface $execution): \Generator
+    private function run(ExecutionInterface $execution, bool $denied): \Generator
     {
         $name = $this->agent->getName();
         $start = hrtime(true);
@@ -73,6 +75,9 @@ final class TracedAgent implements AgentInterface, ResetInterface
             ->setAttributes($dimensions)
             ->startSpan();
         $context = Context::getCurrent()->withContextValue($span);
+        if ($denied) {
+            $context = ContentPolicy::block($context);
+        }
         $open = OpenSpan::activate($this, $span, $context);
         $updates = (static fn (): \Generator => yield from $execution)();
 

@@ -9,14 +9,6 @@ namespace Traceway\OpenTelemetryBundle\Util;
  */
 final class UrlSanitizer
 {
-    private const REDACTED = 'REDACTED';
-
-    private const SENSITIVE_QUERY_PARAMS = [
-        'x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'sig', 'x-goog-signature',
-        'x-goog-credential', 'awsaccesskeyid', 'signature', 'access_token', 'refresh_token', 'id_token',
-        'token', 'api-key', 'api_key', 'apikey', 'key', 'auth', 'password', 'secret', 'client_secret',
-    ];
-
     /** @var list<string> lower case; set once at boot from traces.redacted_query_parameters */
     private static array $additionalParams = [];
 
@@ -34,7 +26,7 @@ final class UrlSanitizer
         // Greedy up to the last "@" before path/query so userinfo containing "@" is fully redacted.
         $sanitized = preg_replace(
             '#^([a-z][a-z0-9+.-]*://|//)[^/?\#]*@#i',
-            '$1'.self::REDACTED.':'.self::REDACTED.'@',
+            '$1'.Redaction::MASK.':'.Redaction::MASK.'@',
             $url,
         ) ?? $url;
 
@@ -83,15 +75,31 @@ final class UrlSanitizer
             $eq = strpos($pair, '=');
             $key = false === $eq ? $pair : substr($pair, 0, $eq);
 
-            $name = strtolower(urldecode($key));
-            // PHP accepts both token=value and token[]=value.
-            $base = strstr($name, '[', true) ?: $name;
-            if (\in_array($base, self::SENSITIVE_QUERY_PARAMS, true) || \in_array($base, self::$additionalParams, true) || ($name !== $base && \in_array($name, self::$additionalParams, true))) {
-                $pairs[$i] = $key.'='.self::REDACTED;
+            if (self::sensitiveQueryName(strtolower(urldecode($key)))) {
+                $pairs[$i] = $key.'='.Redaction::MASK;
                 $changed = true;
             }
         }
 
         return $changed ? implode('&', $pairs) : $query;
+    }
+
+    private static function sensitiveQueryName(string $name): bool
+    {
+        if (Redaction::sensitive($name) || \in_array($name, self::$additionalParams, true)) {
+            return true;
+        }
+
+        // PHP accepts token[]=value and filters[token]=value.
+        if (str_contains($name, '[')) {
+            foreach (explode('[', $name) as $part) {
+                $key = rtrim($part, ']');
+                if (Redaction::sensitive($key) || \in_array($key, self::$additionalParams, true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

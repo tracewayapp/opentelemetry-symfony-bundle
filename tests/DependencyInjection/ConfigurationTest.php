@@ -21,6 +21,12 @@ final class ConfigurationTest extends TestCase
         $this->configuration = new Configuration();
     }
 
+    public function testDoctrineConnectionsRejectBlankNames(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->process([['traces' => ['doctrine' => ['connections' => ['  ']]]]]);
+    }
+
     public function testDiagnosticsRequireAnExplicitToken(): void
     {
         $this->expectException(InvalidConfigurationException::class);

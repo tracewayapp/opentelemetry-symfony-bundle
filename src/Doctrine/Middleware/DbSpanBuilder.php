@@ -12,6 +12,7 @@ use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
@@ -58,7 +59,7 @@ final class DbSpanBuilder
         }
 
         if ($recordStatements) {
-            $text = $sanitizeStatements ? SqlSummary::maskLiterals($sql, $dbSystem) : $sql;
+            $text = Redaction::sql($sql, $dbSystem, $sanitizeStatements);
             // A bulk INSERT or a long IN list would otherwise be megabytes on one span.
             $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $maxStatementLength > 0 && \strlen($text) > $maxStatementLength ? Utf8::cut($text, $maxStatementLength).'…' : Utf8::scrub($text));
         }

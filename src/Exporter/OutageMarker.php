@@ -15,6 +15,7 @@ final class OutageMarker
     private static array $activeUntil = [];
 
     private readonly string $file;
+    private bool $probing = false;
 
     public function __construct(
         string $endpoint,
@@ -30,23 +31,54 @@ final class OutageMarker
 
     public function isActive(): bool
     {
+        $this->probing = false;
         if ((self::$activeUntil[$this->file] ?? 0) > time()) {
             return true;
         }
 
         $since = $this->markedAt();
         if (null === $since) {
+            $this->probing = isset(self::$activeUntil[$this->file]);
+            unset(self::$activeUntil[$this->file]);
+
             return false;
         }
 
         // After the cooldown one process finds out whether the collector is back, while the others go on dropping.
-        return $since + $this->cooldown > time() || !$this->claimProbe($since);
+        if ($since + $this->cooldown > time() || !$this->claimProbe($since)) {
+            return true;
+        }
+        $this->probing = true;
+
+        return false;
+    }
+
+    /** Monitoring must not reserve a probe or extend the outage. */
+    public function remainingCooldown(): int
+    {
+        $since = $this->markedAt();
+
+        return max(0, max(self::$activeUntil[$this->file] ?? 0, null === $since ? 0 : $since + $this->cooldown) - time());
+    }
+
+    public function isProbe(): bool
+    {
+        return $this->probing;
     }
 
     public function activate(): void
     {
+        if ($this->mark()) {
+            unset(self::$activeUntil[$this->file]);
+
+            return;
+        }
+
+        // Bound fallback state even when a worker uses many endpoints and the directory is read-only.
+        if (\count(self::$activeUntil) >= 256 && !isset(self::$activeUntil[$this->file])) {
+            array_shift(self::$activeUntil);
+        }
         self::$activeUntil[$this->file] = time() + $this->cooldown;
-        $this->mark();
     }
 
     public function clear(): void
@@ -89,11 +121,13 @@ final class OutageMarker
         }
     }
 
-    private function mark(): void
+    private function mark(): bool
     {
         // Replaces a link, and the file of another user (a cron job of root's), whose date cannot be changed.
         if (is_link($this->file) || !@touch($this->file)) {
-            @unlink($this->file) && @touch($this->file);
+            return @unlink($this->file) && @touch($this->file);
         }
+
+        return true;
     }
 }

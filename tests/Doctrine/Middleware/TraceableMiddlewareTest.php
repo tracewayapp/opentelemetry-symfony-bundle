@@ -84,6 +84,17 @@ final class TraceableMiddlewareTest extends TestCase
         self::assertSame(1, $spans[2]->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
     }
 
+    public function testPreparedStatementCanStartTracingAfterSdkInitialization(): void
+    {
+        Globals::reset();
+        $statement = $this->connect(new TraceableMiddleware())->prepare('SELECT 1');
+        $statement->execute();
+
+        $this->setUpOTel();
+        $statement->execute();
+        self::assertCount(1, $this->exporter->getSpans());
+    }
+
     private function connect(TraceableMiddleware $middleware): Connection
     {
         $statement = $this->createStub(Statement::class);

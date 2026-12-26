@@ -6,6 +6,7 @@ namespace Traceway\OpenTelemetryBundle\Messenger;
 
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Stamp\SentStamp;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 
 /** @internal The transport bridges are optional, so inspect stamps without loading their classes. */
 final class MessagingAttributes
@@ -59,11 +60,10 @@ final class MessagingAttributes
         $attributes = [];
         if ($received) {
             if (null !== $this->consumerId && '' !== $this->consumerId) {
-                $attributes['messaging.client.id'] = $this->consumerId;
+                $attributes['messaging.client.id'] = Redaction::field('messaging.client.id', $this->consumerId);
             }
-            $sent = $envelope->last(TraceContextStamp::class)?->getSentAt();
-            if (null !== $sent && $sent > 0 && $sent <= ($now = microtime(true))) {
-                $attributes['traceway.messaging.queue.duration'] = $now - $sent;
+            if (null !== $seconds = $envelope->last(TraceContextStamp::class)?->elapsedSeconds()) {
+                $attributes['traceway.messaging.queue.duration'] = $seconds;
             }
         }
         if ($this->routingKey) {
@@ -74,7 +74,7 @@ final class MessagingAttributes
                     $stamp = $stamp->getAmqpEnvelope();
                 }
                 if (\is_object($stamp) && method_exists($stamp, 'getRoutingKey') && \is_string($key = $stamp->getRoutingKey()) && '' !== $key) {
-                    $attributes['rabbitmq.destination.routing_key'] = $key;
+                    $attributes['rabbitmq.destination.routing_key'] = Redaction::field('rabbitmq.destination.routing_key', $key);
                 }
             } catch (\Throwable) {
                 // A transport need not expose its routing key.

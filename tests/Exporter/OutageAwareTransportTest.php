@@ -13,9 +13,13 @@ use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransport;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 use Traceway\OpenTelemetryBundle\Exporter\OutageMarker;
+use Traceway\OpenTelemetryBundle\Instrumentation\Health;
+use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class OutageAwareTransportTest extends TestCase
 {
+    use OTelTestTrait;
+
     private string $directory;
 
     protected function setUp(): void
@@ -61,6 +65,34 @@ final class OutageAwareTransportTest extends TestCase
 
         self::assertSame(1, $sent);
         self::assertFileDoesNotExist($marker);
+    }
+
+    public function testInspectionLeavesTheProbeAvailableAndRecoveryIsCountedOnce(): void
+    {
+        $this->setUpOTel();
+        Health::configure('test');
+        try {
+            $endpoint = 'http://collector:4318/v1/traces';
+            $marker = new OutageMarker($endpoint, $this->directory, 30);
+            $marker->activate();
+            self::assertGreaterThan(0, $marker->remainingCooldown());
+            $file = (glob($this->directory.'/*') ?: [])[0];
+            touch($file, time() - 31);
+            self::assertSame(0, $marker->remainingCooldown());
+            self::assertFalse($marker->isProbe());
+            $transport = $this->transport(new CompletedFuture(''), $endpoint, $sent);
+            $transport->send('probe')->await();
+            $transport->send('next')->await();
+            self::assertSame(2, $sent);
+            self::assertFileDoesNotExist($file);
+            $points = $this->collectMetrics()['traceway.instrumentation.events']->data->dataPoints;
+            self::assertCount(1, $points);
+            self::assertSame('export.recovered', $points[0]->attributes->get('traceway.reason'));
+            self::assertSame(1, $points[0]->value);
+        } finally {
+            Health::configure(null);
+            $this->tearDownOTel();
+        }
     }
 
     public function testARefusedPayloadIsNoOutage(): void

@@ -118,6 +118,51 @@ message sent to two included transports contributes two send measurements.
 A synchronous handler with no transport contributes none. Batch consumers
 count each message when the handler acknowledges or rejects it.
 
+#### Messenger Workers
+
+Enable `worker` on the producers and consumers to see how long messages
+wait and what happens when a handler fails. This works with tracing disabled.
+
+```yaml
+# config/packages/open_telemetry.yaml
+open_telemetry:
+    metrics:
+        enabled: true
+        messenger:
+            enabled: true
+            worker: true
+            excluded_queues: ['low_priority']
+```
+
+These additional instruments use the bundle's `traceway.` prefix. Group
+them by `messaging.destination.name` to see the receiving transport. The
+memory gauge covers the whole process and has no transport label.
+
+| Instrument | Kind | Unit | Measurement |
+| --- | --- | --- | --- |
+| `traceway.messaging.queue.duration` | Histogram | `s` | Time from the original dispatch to the start of each attempt |
+| `traceway.messaging.consumers.active` | Up/down counter | `{consumer}` | Workers listening on each transport |
+| `traceway.messaging.messages.in_flight` | Up/down counter | `{message}` | Messages still being handled or awaiting a batch acknowledgement |
+| `traceway.messaging.messages.failed` | Counter | `{message}` | Failed attempts, including those that will be retried |
+| `traceway.messaging.messages.retried` | Counter | `{message}` | Messages successfully sent for retry |
+| `traceway.messaging.messages.dead_lettered` | Counter | `{message}` | Successful sends by Symfony's failure transport listener |
+| `traceway.messaging.worker.memory` | Gauge | `By` | PHP memory in use at worker start and on each loop, including idle loops |
+
+If a handler fails twice and the second attempt sends the message to the
+failure transport, you get two failures, one retry and one dead letter.
+Without a failure transport, the dead-letter count stays unchanged.
+
+Queue time includes intentional delays, earlier attempts and retry backoff.
+Keep the hosts' clocks synchronized. The histogram skips deliveries with
+missing, invalid or future dispatch timestamps. Custom serializers must
+preserve `TraceContextStamp` or the `traceway-sent-at` header when using
+Symfony's interop serializer.
+
+Queue time and messages in flight follow the selected buses. Symfony reports
+worker lifecycle and delivery outcomes across all buses. Use
+`excluded_queues` to omit transports from both. A worker listening only on
+excluded transports also skips memory measurements.
+
 ### Mailer (Outbound Transport Sends)
 
 Enable `metrics.mailer.enabled` to measure delivery. Filter the two send
@@ -160,6 +205,12 @@ In 4.3, set `metrics.health: true` alongside `metrics.enabled: true`.
 The `traceway.instrumentation.events` counter uses `{event}` as its unit.
 Group it by [`traceway.reason`][health] to distinguish dropped spans,
 transport failures and instrumentation errors.
+
+Use `export.failure` for failed export attempts, `export.suppressed`
+for batches dropped during a cooldown and `export.recovered` for the
+first successful probe. Recovery is counted once for a shared Collector
+marker. A failed metrics receiver can prevent its own outage counters
+from reaching you. Check the [production diagnostics](doctor.md) as well.
 
 ## Manual Metrics
 

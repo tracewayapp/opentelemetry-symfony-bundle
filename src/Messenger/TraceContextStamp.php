@@ -29,6 +29,13 @@ final class TraceContextStamp implements StampInterface
         return $this->sentAt ?? null;
     }
 
+    public function elapsedSeconds(): ?float
+    {
+        $sent = $this->getSentAt();
+
+        return null !== $sent && $sent > 0 && $sent <= ($now = microtime(true)) ? $now - $sent : null;
+    }
+
     /**
      * @return array<string, string>
      */

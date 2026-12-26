@@ -17,7 +17,7 @@ use OpenTelemetry\SDK\Registry;
 final class OutageAwareTransportFactory implements TransportFactoryInterface
 {
     private static int $maxRetries = 0;
-    private static int $cooldown = 30;
+    private static int $cooldown = 0;
     private static string $directory = '';
 
     public static function register(int $maxRetries, int $cooldown, string $directory): void
@@ -31,6 +31,17 @@ final class OutageAwareTransportFactory implements TransportFactoryInterface
         self::$directory = is_dir($directory) && is_writable($directory) ? $directory : sys_get_temp_dir();
 
         Registry::registerTransportFactory('http', self::class, true);
+    }
+
+    /** Seconds left without claiming a probe. Null when protection is off. */
+    public static function remainingCooldown(string $endpoint): ?int
+    {
+        return self::marker($endpoint)?->remainingCooldown();
+    }
+
+    private static function marker(string $endpoint): ?OutageMarker
+    {
+        return 0 === self::$cooldown ? null : new OutageMarker($endpoint, self::$directory, self::$cooldown, sys_get_temp_dir() === self::$directory);
     }
 
     public function create(
@@ -47,6 +58,6 @@ final class OutageAwareTransportFactory implements TransportFactoryInterface
     ): TransportInterface {
         $transport = (new OtlpHttpTransportFactory())->create($endpoint, $contentType, $headers, $compression, $timeout, $retryDelay, min($maxRetries, self::$maxRetries), $cacert, $cert, $key);
 
-        return new OutageAwareTransport($transport, 0 === self::$cooldown ? null : new OutageMarker($endpoint, self::$directory, self::$cooldown, sys_get_temp_dir() === self::$directory));
+        return new OutageAwareTransport($transport, self::marker($endpoint));
     }
 }

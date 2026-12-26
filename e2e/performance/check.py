@@ -1,0 +1,33 @@
+"""Compare two trusted checkouts with the same PHP executable and dependencies."""
+import json
+from pathlib import Path
+from statistics import median
+from subprocess import check_output, run
+import sys
+
+HERE = Path(__file__).resolve().parent
+CURRENT = HERE.parents[1]
+BASELINE = Path(sys.argv[1]).resolve()
+PHP = ["php", "-d", "opcache.enable_cli=1"]
+fixture = check_output([*PHP, HERE / "upgrade.php", BASELINE, "produce"])
+run([*PHP, HERE / "upgrade.php", CURRENT, "consume"], input=fixture, check=True)
+
+
+def measure(source, mode):
+    return json.loads(check_output([*PHP, HERE / "workload.php", source, mode]))
+
+
+bare = median(measure(CURRENT, "bare")["median"] for _ in range(3))
+print(f"Bare workload {bare:.1f} us")
+for mode in ("unsampled", "sampled"):
+    times = {BASELINE: [], CURRENT: []}
+    for i in range(5):
+        # Alternate the order to reduce warm-up and clock-speed bias.
+        for source in list(times)[::1 if i % 2 else -1]:
+            times[source].append(measure(source, mode))
+    before, after = [median(t["median"] for t in values) for values in times.values()]
+    p95 = median(t["p95"] for t in times[CURRENT])
+    print(f"{mode}: {before:.1f} -> {after:.1f} us, candidate p95 {p95:.1f} us, "
+          f"over bare {after - bare:+.1f} us")
+    if after > 1.25 * before:
+        raise SystemExit(f"{mode} median regressed by more than 25%")

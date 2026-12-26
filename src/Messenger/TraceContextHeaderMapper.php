@@ -13,10 +13,16 @@ use Symfony\Component\Messenger\Transport\Serialization\StampHeaderMapperInterfa
  */
 final class TraceContextHeaderMapper implements StampHeaderMapperInterface
 {
+    public function __construct(
+        private readonly bool $workerMetrics = false,
+        private readonly bool $tracing = true,
+    ) {
+    }
+
     public function toHeaders(Envelope $envelope): array
     {
         $stamp = $envelope->last(TraceContextStamp::class);
-        $headers = $stamp?->getHeaders() ?? [];
+        $headers = $this->tracing ? $stamp?->getHeaders() ?? [] : [];
         if (null !== $sent = $stamp?->getSentAt()) {
             $headers['traceway-sent-at'] = (string) $sent;
         }
@@ -27,7 +33,7 @@ final class TraceContextHeaderMapper implements StampHeaderMapperInterface
     public function toStamps(array $headers): array
     {
         $context = [];
-        foreach (Globals::propagator()->fields() as $field) {
+        foreach ($this->tracing ? Globals::propagator()->fields() : [] as $field) {
             $value = $headers[$field] ?? null;
             if (\is_string($value) && '' !== $value) {
                 $context[$field] = $value;
@@ -35,7 +41,8 @@ final class TraceContextHeaderMapper implements StampHeaderMapperInterface
         }
 
         $sent = $headers['traceway-sent-at'] ?? null;
+        $sent = is_numeric($sent) && $sent > 0 && is_finite((float) $sent) ? (float) $sent : null;
 
-        return [] === $context ? [] : [new TraceContextStamp($context, is_numeric($sent) ? (float) $sent : null)];
+        return [] === $context && (!$this->workerMetrics || null === $sent) ? [] : [new TraceContextStamp($context, $sent)];
     }
 }

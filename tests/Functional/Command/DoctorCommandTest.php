@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Tests\Functional\Command;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 use Traceway\OpenTelemetryBundle\Command\DoctorCommand;
 use Traceway\OpenTelemetryBundle\Tests\Functional\OpenTelemetryTestKernel;
@@ -28,6 +30,12 @@ final class DoctorCommandTest extends TestCase
         'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT',
         'OTEL_EXPORTER_OTLP_PROTOCOL',
         'OTEL_EXPORTER_OTLP_TRACES_PROTOCOL',
+        'OTEL_EXPORTER_OTLP_HEADERS',
+        'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+        'OTEL_EXPORTER_OTLP_TIMEOUT',
+        'OTEL_EXPORTER_OTLP_TRACES_TIMEOUT',
+        'OTEL_CONFIG_FILE',
+        'OTEL_SDK_DISABLED',
         'OTEL_TRACES_SAMPLER',
         'OTEL_TRACES_SAMPLER_ARG',
         'OTEL_RESOURCE_ATTRIBUTES',
@@ -74,6 +82,107 @@ final class DoctorCommandTest extends TestCase
 
         self::assertSame('traceway:doctor', $command->getName());
         self::assertContains('debug:traceway', $command->getAliases());
+    }
+
+    public function testProductionIncludesDeploymentChecksAndDefaultsToFailingOnWarnings(): void
+    {
+        $_SERVER['OTEL_EXPORTER_OTLP_TIMEOUT'] = '500';
+        $_SERVER['OTEL_EXPORTER_OTLP_TRACES_TIMEOUT'] = '1500';
+        $tester = new CommandTester($this->command());
+        $options = ['--format' => 'json', '--skip-network' => true];
+        $tester->execute($options);
+        $ordinary = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertNotContains('exporter_timeout', array_column($ordinary['checks'], 'name'));
+
+        $tester->execute(['--production' => true] + $options);
+        $report = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR);
+        foreach (['production_runtime', 'exporter_timeout', 'outage_protection', 'log_correlation'] as $name) {
+            self::assertContains($name, array_column($report['checks'], 'name'));
+        }
+        $timeout = $this->findCheckByName($report, 'exporter_timeout');
+        self::assertSame('warning', $timeout['status']);
+        self::assertSame(1500, $timeout['details']['timeout_ms']['traces']);
+        self::assertSame(500, $timeout['details']['timeout_ms']['logs']);
+
+        $selection = ['--only' => 'exporter_timeout', '--production' => true];
+        self::assertSame(1, $tester->execute($selection, ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]));
+        self::assertStringContainsString('[exporter_timeout]', $tester->getDisplay());
+        self::assertStringContainsString('"traces":1500', $tester->getDisplay());
+        self::assertSame(0, $tester->execute(['--fail-on' => 'error'] + $selection));
+        self::assertSame(0, $tester->execute(['--only' => 'exporter_timeout']));
+        $_SERVER['OTEL_EXPORTER_OTLP_TRACES_TIMEOUT'] = '0';
+        self::assertSame(1, $tester->execute(['--only' => 'exporter_timeout']));
+    }
+
+    public function testDiagnosticCommandsAreAvailableThroughSymfonyWithoutDisclosingConfiguration(): void
+    {
+        $_SERVER['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'] = 'https://user:private@receiver.test/v1/traces?token=private';
+        $_SERVER['OTEL_EXPORTER_OTLP_HEADERS'] = 'Authorization=Bearer%20private';
+        $_SERVER['OTEL_EXPORTER_OTLP_TRACES_PROTOCOL'] = 'http/json';
+        $_SERVER['OTEL_SERVICE_NAME'] = 'private';
+        $_SERVER['OTEL_RESOURCE_ATTRIBUTES'] = 'secret=private';
+        $this->kernel = new OpenTelemetryTestKernel();
+        $app = new Application($this->kernel);
+        $reports = [];
+        foreach (['traceway:debug:config', 'traceway:debug:instrumentation', 'traceway:test-export'] as $name) {
+            $tester = new CommandTester($app->find($name));
+            $options = 'traceway:test-export' === $name ? ['--skip-network' => true] : [];
+            self::assertSame(0, $tester->execute($options));
+            self::assertStringNotContainsString('private', $tester->getDisplay());
+            self::assertSame(0, $tester->execute(['--format' => 'json'] + $options, ['decorated' => true]));
+            self::assertStringNotContainsString('private', $tester->getDisplay());
+            self::assertStringNotContainsString('receiver.test', $tester->getDisplay());
+            $report = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR);
+            self::assertSame(1, $report['version']);
+            self::assertSame(0, $report['exit_code']);
+            $reports[$name] = $report['details'];
+        }
+
+        self::assertTrue($reports['traceway:test-export']['skipped']);
+        self::assertTrue($reports['traceway:debug:config']['enabled']);
+        self::assertTrue($reports['traceway:debug:config']['sdk.service_name_set']);
+        self::assertSame('http/json', $reports['traceway:debug:config']['traces.otlp.protocol']);
+        self::assertSame(1, $reports['traceway:debug:instrumentation']['traces.http_server']);
+        self::assertSame(1, $reports['traceway:debug:instrumentation']['traces.console']);
+        self::assertSame(0, $reports['traceway:debug:instrumentation']['traces.lock']);
+    }
+
+    public function testDisabledBundleRetainsReadOnlyDiagnosticsAndBlocksExport(): void
+    {
+        $this->kernel = new OpenTelemetryTestKernel(['enabled' => false]);
+        $app = new Application($this->kernel);
+        $tester = new CommandTester($app->find('traceway:debug:config'));
+        self::assertSame(0, $tester->execute(['--format' => 'json']));
+        $config = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR)['details'];
+        self::assertFalse($config['enabled']);
+        self::assertFalse($config['traces.enabled']);
+
+        $tester = new CommandTester($app->find('traceway:debug:instrumentation'));
+        self::assertSame(0, $tester->execute(['--format' => 'json']));
+        $counts = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR)['details'];
+        self::assertNotEmpty($counts);
+        self::assertSame(0, array_sum($counts));
+
+        $tester = new CommandTester($app->find('traceway:test-export'));
+        self::assertSame(1, $tester->execute(['--skip-network' => true]));
+        self::assertStringContainsString('disabled', $tester->getDisplay());
+    }
+
+    public function testInstrumentationReportCountsOptInWorkerMetricsAndLockFactories(): void
+    {
+        if (!class_exists(\Symfony\Component\Lock\LockFactory::class)) {
+            self::markTestSkipped('Install symfony/lock to test the factory registration.');
+        }
+        $this->kernel = new OpenTelemetryTestKernel([
+            'traces' => ['lock' => ['enabled' => true]],
+            'metrics' => ['enabled' => true, 'messenger' => ['enabled' => true, 'worker' => true]],
+        ], frameworkConfig: ['lock' => 'flock']);
+        $app = new Application($this->kernel);
+        $tester = new CommandTester($app->find('traceway:debug:instrumentation'));
+        self::assertSame(0, $tester->execute(['--format' => 'json']));
+        $counts = json_decode($tester->getDisplay(), true, 16, \JSON_THROW_ON_ERROR)['details'];
+        self::assertSame(1, $counts['traces.lock']);
+        self::assertSame(1, $counts['metrics.messenger.worker']);
     }
 
     public function testTextFormatRunsAndOutputsHeader(): void

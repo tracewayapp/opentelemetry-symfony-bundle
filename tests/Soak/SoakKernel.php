@@ -39,6 +39,8 @@ final class SoakKernel extends Kernel
                 'secret' => 'soak',
                 'test' => true,
                 'http_method_override' => false,
+                'handle_all_throwables' => true,
+                'php_errors' => ['log' => true],
                 'http_client' => ['mock_response_factory' => 'app.mock_responses'],
                 'cache' => ['app' => 'cache.adapter.array'],
                 'messenger' => [

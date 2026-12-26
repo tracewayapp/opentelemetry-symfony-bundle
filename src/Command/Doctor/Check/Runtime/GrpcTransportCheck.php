@@ -30,12 +30,16 @@ final class GrpcTransportCheck implements SdkEnvironmentCheckInterface
 
     public function run(CheckContext $context): CheckResult
     {
-        $protocol = $context->traceProtocol() ?? 'http/protobuf';
+        $protocols = $context->otlpProtocols();
+        if ([] === $protocols) {
+            return CheckResult::skipped($this->name(), 'No signal uses an OTLP transport.');
+        }
 
-        if ('grpc' !== $protocol) {
+        $signals = array_keys($protocols, 'grpc', true);
+        if ([] === $signals) {
             return CheckResult::skipped(
                 $this->name(),
-                \sprintf('protocol is %s; gRPC transport not required', $protocol),
+                \sprintf('No signal uses gRPC. Configured protocols include %s.', implode(', ', array_unique($protocols))),
             );
         }
 
@@ -43,7 +47,8 @@ final class GrpcTransportCheck implements SdkEnvironmentCheckInterface
         $packageInstalled = class_exists(self::TRANSPORT_FACTORY_CLASS);
 
         $details = [
-            'protocol' => $protocol,
+            'protocol' => 'grpc',
+            'protocols' => $protocols,
             'ext_grpc_loaded' => $extLoaded,
             'transport_grpc_installed' => $packageInstalled,
         ];
@@ -66,7 +71,7 @@ final class GrpcTransportCheck implements SdkEnvironmentCheckInterface
 
         return CheckResult::warning(
             $this->name(),
-            \sprintf('OTEL_EXPORTER_OTLP_PROTOCOL=grpc but %s missing', implode(' and ', $missing)),
+            \sprintf('gRPC export for %s requires %s.', implode(', ', $signals), implode(' and ', $missing)),
             'gRPC export is not bundled. Install both pieces: `pecl install grpc` and `composer require open-telemetry/transport-grpc`. Without them, OTLP export will fail at runtime.',
             $details,
         );

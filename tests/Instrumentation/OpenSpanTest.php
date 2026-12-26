@@ -141,7 +141,7 @@ final class OpenSpanTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('abruptEnds')]
-    public function testAnAbruptEndOfTheProcessStillExportsTheSpan(string $code, string $status, string $errorType): void
+    public function testAnAbruptEndExportsTheSpanWhenPhpRunsShutdownHandlers(string $code, string $status, string $errorType): void
     {
         if (!class_exists(Process::class)) {
             self::markTestSkipped('symfony/process is required.');
@@ -164,10 +164,33 @@ final class OpenSpanTest extends TestCase
         try {
             $process = new Process([\PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=0', $file]);
             $process->run();
+            if ('E_ERROR' === $errorType && \PHP_VERSION_ID < 80200 && self::exitsBeforeShutdownOnMemoryExhaustion()) {
+                self::assertSame(1, $process->getExitCode(), $process->getErrorOutput());
+                self::assertSame('', $process->getOutput());
+                self::assertStringContainsString('Fatal error: Allowed memory size of 33554432 bytes exhausted', $process->getErrorOutput());
+                self::assertStringContainsString('in '.$file.' on line ', $process->getErrorOutput());
+
+                return;
+            }
+
             self::assertStringContainsString("SPAN job|$status|$errorType\n", $process->getOutput(), $process->getErrorOutput());
         } finally {
             unlink($file);
         }
+    }
+
+    private static function exitsBeforeShutdownOnMemoryExhaustion(): bool
+    {
+        // Some PHP 8.1 builds include the October 2026 backport that exits immediately on OOM.
+        // Probe PHP alone, leaving enough free memory for the callback on builds that run it.
+        $probe = new Process([\PHP_BINARY, '-d', 'memory_limit=32M', '-d', 'display_errors=0', '-d', 'log_errors=0', '-r',
+            'register_shutdown_function(static function () { echo "shutdown"; }); str_repeat("x", 64 << 20);',
+        ]);
+        $probe->run();
+
+        return 1 === $probe->getExitCode()
+            && '' === $probe->getOutput()
+            && str_contains($probe->getErrorOutput(), 'Fatal error: Allowed memory size of 33554432 bytes exhausted');
     }
 
     private function clock(): int

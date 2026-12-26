@@ -80,6 +80,8 @@ final class OpenTelemetryTestKernel extends Kernel
                 'secret' => 'test',
                 'test' => true,
                 'http_method_override' => false,
+                'handle_all_throwables' => true,
+                'php_errors' => ['log' => true],
             ], $frameworkConfig));
 
             $container->setDefinition(NoopMessengerMiddleware::class, new Definition(NoopMessengerMiddleware::class));

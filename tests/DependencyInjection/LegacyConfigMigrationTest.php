@@ -7,29 +7,17 @@ namespace Traceway\OpenTelemetryBundle\Tests\DependencyInjection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
-use Symfony\Bridge\PhpUnit\ExpectUserDeprecationMessageTrait;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Configuration;
 
 /**
- * Verifies that v1.x flat config keys still produce the same processed result
- * as their v2.0 nested equivalents, emit the documented deprecation message,
- * and hard-fail on same-block flat+nested conflicts.
- *
- * Uses {@see ExpectUserDeprecationMessageTrait} from symfony/phpunit-bridge
- * which polyfills `expectUserDeprecationMessage()` on PHPUnit < 11. The class
- * is marked `#[Group('legacy')]` so the `SYMFONY_DEPRECATIONS_HELPER=max[self]=0`
- * configured in phpunit.dist.xml lets equivalence tests trigger the deprecation
- * without per-test plumbing.
- *
- * Removed in v3.0 along with the BC layer in Configuration::migrateLegacyKeys().
+ * Flat configuration keys must emit the documented deprecation and resolve
+ * to the same values as their nested equivalents until their removal in 5.0.
  */
 #[Group('legacy')]
 final class LegacyConfigMigrationTest extends TestCase
 {
-    use ExpectUserDeprecationMessageTrait;
-
     private Processor $processor;
     private Configuration $configuration;
 
@@ -66,20 +54,37 @@ final class LegacyConfigMigrationTest extends TestCase
         array $_nestedInput,
         string $expectedNewPath,
     ): void {
-        $this->expectUserDeprecationMessage(\sprintf(
+        $expected = \sprintf(
             'Since traceway/opentelemetry-symfony 2.0: Configuring "open_telemetry.%s" is deprecated, use "open_telemetry.%s" instead. The legacy key will be removed in v5.0.',
             $oldKey,
             $expectedNewPath,
-        ));
+        );
 
-        $result = $this->processor->processConfiguration($this->configuration, [$flatInput]);
+        if (method_exists($this, 'expectUserDeprecationMessage')) {
+            $this->expectUserDeprecationMessage($expected);
+            self::assertIsArray($this->processor->processConfiguration($this->configuration, [$flatInput]));
 
-        // Sanity assertion: prevents PHPUnit 10's risky-test flag when the bridge's
-        // ExpectDeprecationTrait polyfill tracks the deprecation via a side channel
-        // (DeprecationErrorHandler at teardown) without bumping the assertion counter.
-        // On PHPUnit 11+ the native expectUserDeprecationMessage() already counts;
-        // this assertion is harmless on those versions and useful on both.
-        self::assertIsArray($result);
+            return;
+        }
+
+        // PHPUnit 10 no longer invokes the legacy Symfony listener that verifies these messages.
+        $deprecations = [];
+        $previous = set_error_handler(static function (int $type, string $message, string $file, int $line) use (&$deprecations, &$previous): bool {
+            if (\E_USER_DEPRECATED !== $type) {
+                return null !== $previous && false !== $previous($type, $message, $file, $line);
+            }
+
+            $deprecations[] = $message;
+
+            return true;
+        });
+        try {
+            $this->processor->processConfiguration($this->configuration, [$flatInput]);
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([$expected], $deprecations);
     }
 
     public function testSameBlockFlatAndNestedConflictThrows(): void

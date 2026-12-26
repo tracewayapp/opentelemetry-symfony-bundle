@@ -64,10 +64,38 @@ final class GrpcTransportCheckTest extends TestCase
     public function testSignalSpecificProtocolOverridesGeneric(): void
     {
         $result = (new GrpcTransportCheck())->run(CheckTestHelper::context([
+            'OTEL_METRICS_EXPORTER' => 'none',
+            'OTEL_LOGS_EXPORTER' => 'none',
             'OTEL_EXPORTER_OTLP_PROTOCOL' => 'grpc',
             'OTEL_EXPORTER_OTLP_TRACES_PROTOCOL' => 'http/json',
         ]));
 
         self::assertSame(Status::Skipped, $result->status);
+    }
+
+    public function testSkippedWhenAllExportersAreDisabled(): void
+    {
+        $result = (new GrpcTransportCheck())->run(CheckTestHelper::context([
+            'OTEL_TRACES_EXPORTER' => 'none',
+            'OTEL_METRICS_EXPORTER' => 'none',
+            'OTEL_LOGS_EXPORTER' => 'none',
+            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'grpc',
+        ]));
+
+        self::assertSame(Status::Skipped, $result->status);
+    }
+
+    public function testMetricsMayUseGrpcIndependentlyOfTracesAndLogs(): void
+    {
+        $result = (new GrpcTransportCheck())->run(CheckTestHelper::context([
+            'OTEL_TRACES_EXPORTER' => 'none',
+            'OTEL_METRICS_EXPORTER' => 'otlp',
+            'OTEL_EXPORTER_OTLP_PROTOCOL' => 'http/json',
+            'OTEL_EXPORTER_OTLP_METRICS_PROTOCOL' => 'GRPC',
+        ]));
+
+        self::assertSame(['metrics' => 'grpc', 'logs' => 'http/json'], $result->details['protocols']);
+        $installed = \extension_loaded('grpc') && class_exists('\OpenTelemetry\Contrib\Grpc\GrpcTransportFactory');
+        self::assertSame($installed ? Status::Ok : Status::Warning, $result->status);
     }
 }

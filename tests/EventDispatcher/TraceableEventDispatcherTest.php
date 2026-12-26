@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\EventDispatcher;
 
+use OpenTelemetry\API\Common\Time\Clock;
+use OpenTelemetry\API\Common\Time\ClockInterface;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
@@ -22,6 +24,7 @@ use Symfony\Component\HttpKernel\Event\ControllerArgumentsEvent;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
+use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Fragment\InlineFragmentRenderer;
@@ -85,13 +88,31 @@ final class TraceableEventDispatcherTest extends TestCase
 
     public function testRequestSpanCoversTheWholeEventFromItsStart(): void
     {
-        $this->inner->addListener(KernelEvents::REQUEST, static fn () => usleep(2000), 512);
+        $original = Clock::getDefault();
+        $clock = new class implements ClockInterface {
+            public int $time = 1_000_005_000_000;
 
-        $this->handle([new ArticleController(), 'show']);
+            public function now(): int
+            {
+                return $this->time;
+            }
+        };
+        $this->inner->addListener(KernelEvents::REQUEST, static function (RequestEvent $event) use ($clock): void {
+            // The request arrived five milliseconds before dispatch. Its first listener takes two.
+            $event->getRequest()->server->set('REQUEST_TIME_FLOAT', 1000.0);
+            $clock->time += 2_000_000;
+        }, 512);
+        Clock::setDefault($clock);
+        try {
+            $this->handle([new ArticleController(), 'show']);
+        } finally {
+            Clock::setDefault($original);
+        }
 
         $event = $this->span('kernel.request');
-        self::assertGreaterThanOrEqual(2_000_000, $event->getEndEpochNanos() - $event->getStartEpochNanos(), 'includes the listeners that ran before the request span existed');
-        self::assertGreaterThanOrEqual($this->span('GET')->getStartEpochNanos(), $event->getStartEpochNanos());
+        self::assertSame(1_000_000_000_000, $this->span('GET')->getStartEpochNanos());
+        self::assertSame(1_000_005_000_000, $event->getStartEpochNanos());
+        self::assertSame(2_000_000, $event->getEndEpochNanos() - $event->getStartEpochNanos(), 'includes the listeners that ran before the request span existed');
     }
 
     public function testSpansFromRequestListenersBelongToTheRequestSpanAndOtherEventsToTheirOwn(): void

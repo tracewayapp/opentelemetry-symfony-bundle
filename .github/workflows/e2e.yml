@@ -114,6 +114,19 @@ jobs:
           git archive "$BASE_SHA" src | tar -x -C "$RUNNER_TEMP/base"
           python3 e2e/performance/check.py "$RUNNER_TEMP/base" --max-regression 15
 
+  redis-cluster:
+    name: Native Redis Cluster tracing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - run: bash e2e/redis-cluster/run.sh
+
   worker-soak:
     name: 100,000 requests through persistent workers
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

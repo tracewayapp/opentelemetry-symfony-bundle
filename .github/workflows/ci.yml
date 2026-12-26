@@ -141,7 +141,8 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: mbstring, pdo_sqlite
+          # Exercise native hooks and profiling in the job that reports their coverage.
+          extensions: mbstring, pdo_sqlite${{ matrix.coverage && ', redis, opentelemetry, excimer, curl' || '' }}
           coverage: ${{ matrix.coverage && 'xdebug' || 'none' }}
 
       # Symfony AI needs PHP 8.2 and Symfony 7.3; its tests are skipped without it.
@@ -175,6 +176,19 @@ jobs:
       - name: Run PHPUnit
         if: ${{ !matrix.coverage }}
         run: vendor/bin/phpunit ${{ matrix.fail_on_deprecation && '--fail-on-deprecation --fail-on-notice' || '' }}
+
+      - name: Verify native integration dependencies
+        if: ${{ matrix.coverage }}
+        run: |
+          php -r '
+            foreach (["redis", "opentelemetry", "excimer", "curl"] as $extension) {
+                if (!extension_loaded($extension)) {
+                    fwrite(STDERR, "Missing ext-$extension\n");
+                    exit(1);
+                }
+            }
+            exit(function_exists("OpenTelemetry\\Instrumentation\\hook") ? 0 : 1);
+          '
 
       - name: Run PHPUnit with coverage
         if: ${{ matrix.coverage }}

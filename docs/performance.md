@@ -78,7 +78,7 @@ children, so the bundle leaves that decision to the sampler.
 ## Keeping Span Volume in Check
 
 If one request generates a large trace, start by reducing the number of
-spans it creates. In 4.3 you can combine a total budget with a smaller
+spans it creates. You can combine a total budget with a smaller
 database budget.
 
 ```yaml
@@ -91,7 +91,8 @@ open_telemetry:
             max_spans_per_trace: 50
             min_duration_ms: 5
         cache:
-            min_duration_ms: 5
+            min_duration_ms: 1
+            misses_are_spans: true
             excluded_pools: ['cache.system']
 ```
 
@@ -99,6 +100,13 @@ The [total limit][budget] includes the main span. The main span records
 `traceway.spans_dropped`. The separate database limit reports
 `traceway.db.spans_dropped` on the active parent, which may be the controller
 when kernel tracing is enabled.
+
+For an application with many fast cache hits, try the 1 ms threshold
+above. Misses and errors still get spans, and the main span counts hits
+even when they fall below the threshold. With this setting, a query in a
+cache callback appears alongside the cache span because the bundle decides
+whether to record the operation when it finishes. Keep the default of
+`0` if you need to see the query nested inside the cache span.
 
 - **Frequent queries and cache reads.** Fast operations still contribute
   to the [main span's totals][totals]. Look for a high query count even

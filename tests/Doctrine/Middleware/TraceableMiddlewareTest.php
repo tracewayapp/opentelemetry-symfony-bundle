@@ -13,6 +13,7 @@ use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBudget;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\QueryDiagnostics;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableDriver;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableMiddleware;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
@@ -63,6 +64,72 @@ final class TraceableMiddlewareTest extends TestCase
         foreach (\array_slice($spans, 0, 3) as $span) {
             self::assertSame('UPDATE money_log', $span->getName());
         }
+    }
+
+    public function testInterleavedRequestsKeepIndependentBudgetsAcrossConnections(): void
+    {
+        $middleware = new TraceableMiddleware(recordStatements: false, maxSpansPerTrace: 1);
+        $first = $this->connect($middleware);
+        $second = $this->connect($middleware);
+        $request = FiberContext::wrap(function () use ($first, $second): void {
+            $this->inRequest(static function () use ($first, $second): void {
+                $first->exec('SELECT 1');
+                \Fiber::suspend();
+                $second->prepare('SELECT 2')->execute();
+                \Fiber::suspend();
+                $first->exec('SELECT 3');
+            });
+        });
+
+        $a = new \Fiber($request);
+        $b = new \Fiber($request);
+        $a->start();
+        $b->start();
+        $a->resume();
+        $b->resume();
+        $a->resume();
+        $b->resume();
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(4, $spans);
+        self::assertNotSame($spans[0]->getTraceId(), $spans[1]->getTraceId());
+        foreach ([0, 1] as $index) {
+            $root = $spans[$index + 2];
+            self::assertSame($root->getSpanId(), $spans[$index]->getParentSpanId());
+            self::assertSame(2, $root->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
+            self::assertSame(3, $root->getAttributes()->get('traceway.db.query.count'));
+        }
+    }
+
+    public function testPrepareAndConnectFailuresRespectTheSameBudgetAndPreserveTheException(): void
+    {
+        $middleware = new TraceableMiddleware(recordStatements: false, maxSpansPerTrace: 1);
+        $failure = new \RuntimeException('driver failure');
+        $inner = $this->createStub(Connection::class);
+        $inner->method('prepare')->willThrowException($failure);
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willReturn($inner);
+        $connection = $middleware->wrap($driver)->connect([]);
+        $broken = $this->createStub(DriverInterface::class);
+        $broken->method('connect')->willThrowException($failure);
+        $wrapped = $middleware->wrap($broken);
+
+        $this->inRequest(static function () use ($connection, $wrapped, $failure): void {
+            $prepare = static fn () => $connection->prepare('SELECT 1');
+            foreach ([$prepare, static fn () => $wrapped->connect([]), $prepare] as $operation) {
+                try {
+                    $operation();
+                    self::fail('Expected a driver failure.');
+                } catch (\RuntimeException $error) {
+                    self::assertSame($failure, $error);
+                }
+            }
+        });
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(2, $spans);
+        self::assertSame(\RuntimeException::class, $spans[0]->getAttributes()->get('error.type'));
+        self::assertSame(2, $spans[1]->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
     }
 
     public function testPreparedStatementsShareTheConnectionBudget(): void

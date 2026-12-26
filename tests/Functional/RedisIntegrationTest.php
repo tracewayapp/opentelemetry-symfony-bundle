@@ -8,16 +8,20 @@ use Composer\InstalledVersions;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanContext;
+use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Sdk;
 use PHPUnit\Framework\TestCase;
 use Predis\Client;
+use Predis\Command\CommandInterface;
 use Predis\Connection\ConnectionInterface;
 use Predis\Connection\Parameters;
 use Predis\Response\Error;
 use Symfony\Component\Console\Tester\CommandTester;
 use Traceway\OpenTelemetryBundle\Command\DebugInstrumentationCommand;
+use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Redis\NativeRedisHooks;
 use Traceway\OpenTelemetryBundle\Redis\RedisTelemetry;
 use Traceway\OpenTelemetryBundle\Redis\TraceablePredisClient;
@@ -45,13 +49,14 @@ final class RedisIntegrationTest extends TestCase
         $container = $kernel->getContainer();
         $connection = $this->createStub(ConnectionInterface::class);
         $connection->method('getParameters')->willReturn(new Parameters());
-        $connection->method('executeCommand')->willReturn('private-value', new Error('ERR private-key'));
+        $connection->method('executeCommand')->willReturn('before-parent', 'private-value', new Error('ERR private-key'));
         $container->set('test.redis.connection', $connection);
+        $client = $container->get('test.redis.alias');
+        self::assertInstanceOf(TraceablePredisClient::class, $client);
+        self::assertSame('before-parent', $client->get('private-key'));
         $parent = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
         $scope = $parent->activate();
         try {
-            $client = $container->get('test.redis.alias');
-            self::assertInstanceOf(TraceablePredisClient::class, $client);
             self::assertSame(Client::class, $container->get('test.redis.other')::class);
             self::assertSame('private-value', $client->get('private-key'));
             self::assertSame('ERR private-key', $client->executeRaw(['CUSTOM_PRIVATE', 'private-key'], $error));
@@ -68,6 +73,7 @@ final class RedisIntegrationTest extends TestCase
             $kernel->shutdown();
         }
 
+        self::assertCount(3, $this->exporter->getSpans());
         [$get, $raw] = $this->exporter->getSpans();
         self::assertSame('GET', $get->getName());
         self::assertSame(SpanKind::KIND_CLIENT, $get->getKind());
@@ -90,19 +96,26 @@ final class RedisIntegrationTest extends TestCase
         $parent = Globals::tracerProvider()->getTracer('test')->spanBuilder('job')->startSpan();
         $scope = $parent->activate();
         try {
-            $client->get('customer-key');
-            self::fail('Expected the original exception.');
-        } catch (\RuntimeException $caught) {
-            self::assertSame($exception, $caught);
-            self::assertSame($parent, Span::getCurrent());
+            foreach ([static fn () => $client->get('customer-key'), static fn () => $client->executeRaw(['GET', 'customer-key'])] as $call) {
+                try {
+                    $call();
+                    self::fail('Expected the original exception.');
+                } catch (\RuntimeException $caught) {
+                    self::assertSame($exception, $caught);
+                    self::assertSame($parent, Span::getCurrent());
+                }
+            }
         } finally {
             $scope->detach();
             $parent->end();
         }
-        $span = $this->exporter->getSpans()[0];
-        self::assertSame(\RuntimeException::class, $span->getAttributes()->get('error.type'));
-        self::assertSame('', $span->getStatus()->getDescription());
-        self::assertCount(0, $span->getEvents());
+        $spans = $this->exporter->getSpans();
+        self::assertCount(3, $spans);
+        foreach ([$spans[0], $spans[1]] as $span) {
+            self::assertSame(\RuntimeException::class, $span->getAttributes()->get('error.type'));
+            self::assertSame('', $span->getStatus()->getDescription());
+            self::assertCount(0, $span->getEvents());
+        }
     }
 
     public function testMissingAndDroppedParentsSkipRedisSpans(): void
@@ -117,6 +130,98 @@ final class RedisIntegrationTest extends TestCase
         }
 
         self::assertSame([], $this->exporter->getSpans());
+    }
+
+    public function testRedisInstrumentationFailuresDoNotLeakScopesAcrossWorkerResets(): void
+    {
+        $trace = new RedisTelemetry('test');
+        $parent = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
+        $scope = $parent->activate();
+        try {
+            $command = $this->createStub(CommandInterface::class);
+            $command->method('getId')->willThrowException(new \RuntimeException('private command failure'));
+            self::assertNull($trace->start($command));
+
+            $broken = $this->createMock(SpanInterface::class);
+            $broken->expects(self::once())->method('setAttribute')->willThrowException(new \RuntimeException('status failure'));
+            $broken->expects(self::once())->method('end')->willThrowException(new \RuntimeException('export failure'));
+            $open = OpenSpan::activate($trace, $broken, Context::getCurrent());
+            RedisTelemetry::finish($open, new \RuntimeException('private command failure'));
+            self::assertSame($parent, Span::getCurrent());
+
+            self::assertNotNull($trace->start('GET'));
+            $trace->reset();
+            $trace->reset();
+            self::assertSame($parent, Span::getCurrent());
+            RedisTelemetry::finish($trace->start('SET'), null);
+        } finally {
+            $scope->detach();
+            $parent->end();
+        }
+
+        self::assertSame(['GET', 'SET', 'request'], array_map(static fn ($span) => $span->getName(), $this->exporter->getSpans()));
+    }
+
+    public function testClusterHooksPreserveClientErrorsAndSkipUnparentedCalls(): void
+    {
+        if (!NativeRedisHooks::available() || !class_exists(\RedisCluster::class)) {
+            self::markTestSkipped('Requires PHP 8.2+, ext-redis and ext-opentelemetry.');
+        }
+
+        // Exercise the real OpenTelemetry method hooks without opening any sockets.
+        $client = new class extends \RedisCluster {
+            public ?string $error = null;
+            public bool $unavailable = false;
+
+            public function __construct()
+            {
+            }
+
+            public function get($key): mixed
+            {
+                return false;
+            }
+
+            public function getLastError(): ?string
+            {
+                if ($this->unavailable) {
+                    throw new \RuntimeException('unavailable');
+                }
+
+                return $this->error;
+            }
+        };
+        $trace = new RedisTelemetry('test');
+        $hooks = new NativeRedisHooks($trace);
+        $hooks->configure($client);
+        $hooks->configure($client);
+        self::assertFalse($client->get('outside-parent'));
+
+        $parent = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
+        $scope = $parent->activate();
+        try {
+            $client->error = 'WRONGTYPE private server response';
+            self::assertFalse($client->get('private-key'));
+            self::assertSame('WRONGTYPE private server response', $client->getLastError());
+            $client->error = null;
+            self::assertFalse($client->get('missing'));
+            $hooks->reset();
+            $trace->reset();
+            $client->unavailable = true;
+            self::assertFalse($client->get('missing'));
+            self::assertSame($parent, Span::getCurrent());
+        } finally {
+            $scope->detach();
+            $parent->end();
+        }
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(4, $spans);
+        self::assertSame(StatusCode::STATUS_ERROR, $spans[0]->getStatus()->getCode());
+        self::assertSame('redis.error', $spans[0]->getAttributes()->get('error.type'));
+        self::assertSame('', $spans[0]->getStatus()->getDescription());
+        self::assertSame(StatusCode::STATUS_UNSET, $spans[1]->getStatus()->getCode());
+        self::assertSame(StatusCode::STATUS_UNSET, $spans[2]->getStatus()->getCode());
     }
 
     public function testNativeHooksOnlyObserveConfiguredClientsAndReleaseThem(): void

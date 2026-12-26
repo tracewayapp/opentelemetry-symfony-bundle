@@ -80,7 +80,7 @@ final class NativeRedisHooks
                         (self::$clients[$client] ?? null)?->before($client, $command);
                     },
                     static function (object $client, array $params, mixed $result, ?\Throwable $error): void {
-                        (self::$clients[$client] ?? null)?->after($client, $error);
+                        (self::$clients[$client] ?? null)?->after($client, $error, false === $result);
                     }
                 );
             }
@@ -106,7 +106,7 @@ final class NativeRedisHooks
         $this->pending[$key][] = $open;
     }
 
-    private function after(object $client, ?\Throwable $error): void
+    private function after(object $client, ?\Throwable $error, bool $returnedFalse): void
     {
         $key = \Fiber::getCurrent() ?? $client;
         if (!isset($this->pending[$key])) {
@@ -118,6 +118,16 @@ final class NativeRedisHooks
             unset($this->pending[$key]);
         }
 
-        RedisTelemetry::finish($open, $error);
+        // RedisCluster resets its error on each reply. Standalone Redis can retain a stale error.
+        $errorResponse = false;
+        if (null !== $open && $returnedFalse && null === $error && $client instanceof \RedisCluster) {
+            try {
+                $errorResponse = null !== $client->getLastError();
+            } catch (\Throwable) {
+                Health::record('redis.status.failure');
+            }
+        }
+
+        RedisTelemetry::finish($open, $error, $errorResponse);
     }
 }

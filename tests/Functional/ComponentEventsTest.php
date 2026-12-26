@@ -7,7 +7,10 @@ namespace Traceway\OpenTelemetryBundle\Tests\Functional;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextKeys;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpFoundation\Request;
@@ -26,12 +29,19 @@ use Symfony\Component\Security\Http\Event\LoginSuccessEvent;
 use Symfony\Component\Security\Http\Event\LogoutEvent;
 use Symfony\Component\Security\Http\Event\SwitchUserEvent;
 use Symfony\Component\Workflow\Definition;
+use Symfony\Component\Workflow\Event\CompletedEvent;
+use Symfony\Component\Workflow\Marking;
 use Symfony\Component\Workflow\MarkingStore\MethodMarkingStore;
 use Symfony\Component\Workflow\Transition;
 use Symfony\Component\Workflow\Workflow;
+use Symfony\Component\Workflow\WorkflowInterface;
 use Traceway\OpenTelemetryBundle\Command\DebugInstrumentationCommand;
+use Traceway\OpenTelemetryBundle\EventSubscriber\ApiPlatformSubscriber;
+use Traceway\OpenTelemetryBundle\EventSubscriber\SecuritySubscriber;
+use Traceway\OpenTelemetryBundle\EventSubscriber\WorkflowSubscriber;
 use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\IntegrationEvent;
+use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Redis\RedisTelemetry;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\RedisTestBundle;
@@ -150,6 +160,67 @@ final class ComponentEventsTest extends TestCase
             'traceway.api_platform.operation' => 'Get',
             'traceway.api_platform.collection' => false,
         ], $this->exporter->getSpans()[0]->getAttributes()->toArray());
+    }
+
+    public function testApiPlatformFallsBackToTheShortResourceClassOnlyOnTheMainSpan(): void
+    {
+        $request = Request::create('/orders/42');
+        $request->attributes->set('_api_operation', (new Get())->withClass('Acme\\PrivateNamespace\\Order'));
+        $event = new ResponseEvent($this->createStub(HttpKernelInterface::class), $request, HttpKernelInterface::MAIN_REQUEST, new Response());
+        $subscriber = new ApiPlatformSubscriber();
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
+        $scope = MainSpan::contextFor($span)->activate();
+        try {
+            $subscriber->onResponse($event);
+        } finally {
+            $scope->detach();
+            $span->end();
+        }
+
+        $subscriber->onResponse($event);
+        self::assertCount(1, $this->exporter->getSpans());
+        self::assertSame('Order', $this->exporter->getSpans()[0]->getAttributes()->get('traceway.api_platform.resource'));
+    }
+
+    public function testWorkerRootDoesNotAccumulateEventsBetweenMessages(): void
+    {
+        $worker = Globals::tracerProvider()->getTracer('test')->spanBuilder('messenger:consume')->startSpan();
+        $scope = LongRunningCommandSpan::storeIn($worker->storeInContext(Context::getCurrent()), $worker)->activate();
+        try {
+            (new WorkflowSubscriber())->onCompleted(new CompletedEvent(new \stdClass(), new Marking()));
+            (new SecuritySubscriber())->onEvent(new LogoutEvent(Request::create('/logout'), null));
+        } finally {
+            $scope->detach();
+            $worker->end();
+        }
+
+        self::assertCount(0, $this->exporter->getSpans()[0]->getEvents());
+    }
+
+    public function testRecordingFailuresDoNotInterruptApplicationEvents(): void
+    {
+        $span = $this->createMock(SpanInterface::class);
+        $span->method('isRecording')->willReturn(true);
+        $span->expects(self::once())->method('setAttributes')->willThrowException(new \RuntimeException('metadata'));
+        $span->expects(self::exactly(2))->method('addEvent')->willThrowException(new \RuntimeException('event'));
+        $scope = MainSpan::storeIn(Context::getCurrent()->with(ContextKeys::span(), $span), $span)->activate();
+        try {
+            $request = Request::create('/orders');
+            $request->attributes->set('_api_operation', new GetCollection());
+            $response = new Response();
+            $event = new ResponseEvent($this->createStub(HttpKernelInterface::class), $request, HttpKernelInterface::MAIN_REQUEST, $response);
+            (new ApiPlatformSubscriber())->onResponse($event);
+            self::assertSame($response, $event->getResponse());
+
+            $workflow = $this->createStub(WorkflowInterface::class);
+            $workflow->method('getName')->willReturn('invoice');
+            (new WorkflowSubscriber())->onCompleted(new CompletedEvent(new \stdClass(), new Marking(), null, $workflow));
+            $logout = new LogoutEvent($request, null);
+            (new SecuritySubscriber())->onEvent($logout);
+            self::assertNull($logout->getResponse());
+        } finally {
+            $scope->detach();
+        }
     }
 
     public function testWorkflowAndSecurityEventsDoNotRecordSubjectsTokensOrExceptions(): void

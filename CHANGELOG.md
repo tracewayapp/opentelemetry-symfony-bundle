@@ -13,7 +13,10 @@ See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
   response headers are sent and [propagate Fiber context](DEPLOYMENT.md#code-that-runs-in-fibers).
 - Add [bounded baggage, AI inclusion filters and query diagnostics](docs/diagnostics.md).
   Keep fixed-size fingerprints in the SQL summary cache.
+- Keep Doctrine span limits separate across concurrent requests. Count failed
+  connections and prepared statements against the same limit as queries.
 - Add opt-in [Redis, API Platform, Workflow and Security integrations](docs/integrations.md).
+  Distinguish Redis Cluster server errors from missing keys.
 - Preview receiver settings, inspect a sample trace, benchmark span overhead
   and test all three OTLP/HTTP signals with the [CLI](docs/doctor.md).
 - Align messaging metric labels with the [semantic conventions](docs/metrics.md).

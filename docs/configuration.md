@@ -503,6 +503,11 @@ open_telemetry:
 | `max_statement_length` | `16384` | Maximum bytes of recorded SQL after masking. Zero removes the limit. |
 | `propagate_context` | `false` | Add a trace comment to SQL sent to the database. |
 
+All traced connections in a request or message share one database limit.
+Failed connection attempts and failed calls to `prepare()` also count.
+Fibers that inherit the same request context share its limit. A separate
+request keeps its own count even when the two Fibers take turns running.
+
 With kernel tracing enabled, a controller span can carry the dropped count.
 Look across the trace for the last reported total. The separate
 `traces.max_spans_per_trace` limit applies across integrations.

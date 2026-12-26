@@ -12,6 +12,10 @@ use Symfony\Component\HttpKernel\Bundle\Bundle;
 
 final class RedisTestBundle extends Bundle
 {
+    public function __construct(private readonly ?string $clusterSeed = null)
+    {
+    }
+
     public function build(ContainerBuilder $container): void
     {
         $container->register('test.redis.connection', ConnectionInterface::class)->setSynthetic(true)->setPublic(true);
@@ -20,6 +24,11 @@ final class RedisTestBundle extends Bundle
         $container->register('test.redis.other', Client::class)->setPublic(true);
         if (class_exists(\Redis::class)) {
             $container->register('test.redis.native', \Redis::class)->setPublic(true);
+        }
+        if (null !== $this->clusterSeed) {
+            $container->register('test.redis.cluster', \RedisCluster::class)
+                ->setArguments([null, [$this->clusterSeed], 1.0, 1.0])
+                ->setPublic(true);
         }
     }
 }

@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parent
 CURRENT = HERE.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("baseline", type=Path)
+parser.add_argument("--cache", action="store_true", help="Compare 0 and 1 ms cache thresholds on two 4.4 checkouts")
 parser.add_argument("--max-regression", type=int, default=25, help="Allowed median regression in percent")
 args = parser.parse_args()
 BASELINE = args.baseline.resolve()
@@ -21,8 +22,21 @@ fixture = check_output([*PHP, HERE / "upgrade.php", BASELINE, "produce"])
 run([*PHP, HERE / "upgrade.php", CURRENT, "consume"], input=fixture, check=True)
 
 
-def measure(source, mode):
-    return json.loads(check_output([*PHP, HERE / "workload.php", source, mode]))
+def measure(source, mode, *options):
+    return json.loads(check_output([*PHP, HERE / "workload.php", source, mode, *options]))
+
+
+if args.cache:
+    for threshold in ("0", "1"):
+        results = {BASELINE: [], CURRENT: []}
+        for i in range(6):
+            for source in list(results)[::1 if i % 2 == 0 else -1]:
+                results[source].append(measure(source, "sampled", threshold))
+        for source, rounds in results.items():
+            timings = ", ".join(f"{key} {median(row[key] for row in rounds):.2f} us"
+                                for key in ("cache", "twig", "median", "p95"))
+            print(f"{source.name}, cache threshold {threshold} ms: {timings}")
+    raise SystemExit(0)
 
 
 bare = median(measure(CURRENT, "bare")["median"] for _ in range(3))

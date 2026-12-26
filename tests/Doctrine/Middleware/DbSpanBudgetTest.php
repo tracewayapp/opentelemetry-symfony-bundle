@@ -88,6 +88,43 @@ final class DbSpanBudgetTest extends TestCase
         self::assertSame(1, $spans[1]->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
     }
 
+    public function testAlternatingSdkParentsKeepTheirCountsWithoutRetainingSpans(): void
+    {
+        $budget = new DbSpanBudget(1);
+        $tracer = Globals::tracerProvider()->getTracer('test');
+        $first = $tracer->spanBuilder('first')->startSpan();
+        $second = $tracer->spanBuilder('second')->startSpan();
+        $weak = \WeakReference::create($first);
+
+        foreach ([$first, $second, $first, $second] as $index => $span) {
+            $scope = $span->activate();
+            try {
+                self::assertSame($index < 2, $budget->tryAcquire());
+            } finally {
+                $scope->detach();
+            }
+        }
+        // Resume the first trace inside a new child after the second trace ran.
+        $scope = $first->activate();
+        $child = $tracer->spanBuilder('child')->startSpan();
+        $inner = $child->activate();
+        try {
+            self::assertFalse($budget->tryAcquire());
+            self::assertSame(2, $budget->dropped());
+        } finally {
+            $inner->detach();
+            $child->end();
+            $scope->detach();
+            $second->end();
+            $first->end();
+        }
+
+        unset($inner, $scope, $child, $first);
+        $this->exporter->getStorage()->exchangeArray([]);
+        gc_collect_cycles();
+        self::assertNull($weak->get());
+    }
+
     public function testNoActiveParentIsNeverCapped(): void
     {
         $budget = new DbSpanBudget(1);

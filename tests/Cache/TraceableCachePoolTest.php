@@ -81,6 +81,34 @@ final class TraceableCachePoolTest extends TestCase
         self::assertSame('REDACTED', $this->exporter->getSpans()[1]->getAttributes()->get('cache.key'));
     }
 
+    public function testThresholdKeepsFastFailuresAndLeavesCallbackMetadataIntact(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app', minDurationMs: 10000, redactKeys: true);
+        $failure = new \DomainException('failed to load');
+        try {
+            $pool->get('private', static fn () => throw $failure);
+            self::fail('Expected the original loader failure.');
+        } catch (\DomainException $error) {
+            self::assertSame($failure, $error);
+        }
+        $calls = 0;
+        $load = static function (ItemInterface $item, bool &$save) use (&$calls): int {
+            $save = false;
+
+            return ++$calls;
+        };
+        self::assertSame(1, $pool->get('private', $load, 0.0, $metadata));
+        self::assertIsArray($metadata);
+        self::assertSame(2, $pool->get('private', $load));
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(1, $spans);
+        self::assertSame(StatusCode::STATUS_ERROR, $spans[0]->getStatus()->getCode());
+        self::assertSame('REDACTED', $spans[0]->getAttributes()->get('cache.key'));
+        self::assertNull($spans[0]->getAttributes()->get('cache.hit'));
+        self::assertNull(Context::storage()->scope());
+    }
+
     public function testReadPreservesCustomTracingAndCallbackMetadata(): void
     {
         $pool = new class(new ArrayAdapter(), 'test', 'cache.app') extends TraceableCachePool {

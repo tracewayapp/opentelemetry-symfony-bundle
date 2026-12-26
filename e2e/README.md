@@ -14,6 +14,7 @@ Use a Git checkout because release archives exclude `e2e/`.
 | [Test native OTLP/gRPC](../docs/grpc.md) | `bash e2e/grpc/run.sh` | Docker |
 | [Verify Grafana queries and alert rules](../docs/monitoring.md) | `python3 examples/monitoring/tests/check.py` | Docker, Python 3 and the dependencies in the guide |
 | [Exercise failure handling][failures] | `bash e2e/failures.sh` | Local PHP with loopback access |
+| [Check native Redis Cluster tracing](../docs/integrations.md#verify-redis-tracing) | `bash e2e/redis-cluster/run.sh` | Docker, cURL and the bundle's development dependencies |
 | [Check semantic conventions][weaver] | `bash e2e/conformance/run.sh` | Docker, cURL and access to the registry |
 | [Exercise persistent workers][workers] | `bash e2e/worker/run.sh` | Docker Compose v2 and Python 3 |
 | [Compare request tracing in isolated Symfony projects](comparison/README.md) | `bash e2e/comparison/run.sh` | Docker |
@@ -108,9 +109,8 @@ $ bash e2e/conformance/run.sh
 ```
 
 The script uses [OpenTelemetry Weaver][tool] to compare traces, metrics
-and logs with the released semantic conventions. It uses a container named
-`traceway-conformance` and local ports 28318, 28320 and 28431. The script
-replaces any existing container with that name. Run one copy at a time.
+and logs with the released semantic conventions. It starts a temporary
+container and uses local ports 28318, 28320 and 28431. Run one copy at a time.
 
 Inspect `e2e/conformance/output/report.json` for the raw report.
 [The checker][check] fails on missing expected spans or metrics and on
@@ -198,10 +198,24 @@ IDs with the current code. It then compares five rounds of DBAL, Cache
 and Twig operations with a 25% median regression limit. The workload
 requires SQLite. Pull requests also compare against the base commit with
 `--max-regression 15`. A separate process checks that 255 distinct queries
-of about 8 KiB each grow the SQL summary cache by less than 512 KiB.
-Keep other benchmarks off the same host during the run.
+of about 8 KiB each grow the SQL summary cache by less than 512 KiB. It
+also runs 100,000 requests through a shared Doctrine span limit with PHP
+cycle collection disabled. Every 25,000 requests it checks for retained
+spans and measures live PHP memory.
 
-The long worker test checks live PHP memory after garbage collection. Each
+To measure cache reads and template renders separately, compare two 4.4
+checkouts with the following command. Keep other benchmarks off the host.
+
+```console
+$ python3 e2e/performance/check.py /path/to/earlier-4.4-checkout --cache
+```
+
+This runs six alternating rounds at each cache threshold, first 0 ms
+and then 1 ms. Both runs keep misses, redact keys and check the query
+and cache totals on the main span. The reported times cover 20 cache reads,
+50 Twig renders and the full workload, including 30 database queries.
+
+The long worker test checks live PHP memory between requests. Each
 worker's median over the last 500 requests must stay within 1 MiB of the
 median over the 500 requests before its midpoint. The process RSS limit
 allows 32 MiB of growth between the midpoint and final windows. GitHub
@@ -221,9 +235,16 @@ manually, or run the following command locally.
 $ REQUESTS=1000000 SAMPLED_PERCENT=1 GC_EVERY=0 KEEP_ALIVE=1 PROTOCOL=http/protobuf bash e2e/worker/run.sh
 ```
 
-To test for a full day on a dedicated host, set `REQUESTS=1036800` and
-`TARGET_RPS=12` with the other options unchanged. Allow additional time
-for startup, export verification and teardown.
+To run for a full day, use a dedicated host that stays awake. This command
+paces the requests, leaves PHP's automatic cycle collection enabled and
+exports metrics every 30 seconds to limit disk usage.
+
+```console
+$ REQUESTS=1036812 TARGET_RPS=12 SAMPLED_PERCENT=1 GC_EVERY=0 KEEP_ALIVE=1 WORKER_METRIC_INTERVAL_MS=30000 PROTOCOL=http/protobuf bash e2e/worker/run.sh
+```
+
+The script prints an hourly memory sample. Allow additional time for startup,
+export verification and teardown.
 
 ## Extending the Tests
 

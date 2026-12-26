@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Twig;
 
+use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\Context\Context;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -59,15 +61,21 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
     /** @internal Called by compiled Twig templates. */
     public function startTemplate(string $template): ?OpenSpan
     {
-        if (FiberContext::isUnbound() || SampledOut::isCurrent() || ([] !== $this->excludedTemplates && $this->isExcluded($template)) || !($tracer = $this->getTracer())->isEnabled()) {
+        if (([] !== $this->excludedTemplates && $this->isExcluded($template)) || FiberContext::isUnbound()) {
+            return null;
+        }
+
+        $parent = Context::getCurrent();
+        if (SampledOut::is(Span::fromContext($parent)) || !($tracer = $this->getTracer())->isEnabled()) {
             return null;
         }
 
         $span = $tracer->spanBuilder('twig.render '.$template)
+            ->setParent($parent)
             ->setAttribute('twig.template', $template)
             ->startSpan();
 
-        return OpenSpan::activate($this, $span, abandonedMessage: 'Template rendering did not complete');
+        return OpenSpan::activate($this, $span, abandonedMessage: 'Template rendering did not complete', parent: $parent);
     }
 
     /** Kept for templates compiled with the profiler visitor before an upgrade. */

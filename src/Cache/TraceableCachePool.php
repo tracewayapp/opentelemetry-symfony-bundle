@@ -81,7 +81,28 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
             return $callback($item, $save);
         };
-        if (0 === $this->minDurationMs && \in_array(static::class, self::BUILTIN_POOLS, true)) {
+        if (\in_array(static::class, self::BUILTIN_POOLS, true)) {
+            // Most hits finish below the threshold. Build attributes only for a span we will emit.
+            if ($this->minDurationMs > 0 && !Capture::current()?->cache) {
+                $clock = Clock::getDefault();
+                $start = $clock->now();
+                try {
+                    $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                } catch (\Throwable $e) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key), $start, $clock->now(), $e);
+
+                    throw $e;
+                }
+
+                $end = $clock->now();
+                self::countHit($hit);
+                if ((!$hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $hit], $start, $end);
+                }
+
+                return $result;
+            }
+
             $span = $this->getTracer()->spanBuilder('cache.get')
                 ->setAttribute('cache.pool', $this->poolName)
                 ->setAttribute('cache.key', $this->redactKeys ? 'REDACTED' : $key)
@@ -277,7 +298,8 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             }
         }
 
-        $start = Clock::getDefault()->now();
+        $clock = Clock::getDefault();
+        $start = $clock->now();
         $failure = null;
 
         try {
@@ -290,21 +312,29 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
             throw $e;
         } finally {
-            $end = Clock::getDefault()->now();
+            $end = $clock->now();
             if (null !== $failure || ($this->missesAreSpans && false === ($attributes['cache.hit'] ?? null)) || $end - $start >= $this->minDurationMs * 1_000_000) {
-                $span = $this->getTracer()
-                    ->spanBuilder($spanName)
-                    ->setSpanKind(SpanKind::KIND_INTERNAL)
-                    ->setStartTimestamp($start)
-                    ->setAttribute('cache.pool', $this->poolName)
-                    ->setAttributes($attributes)
-                    ->startSpan();
-                if (null !== $failure) {
-                    SpanFailure::record($span, $failure);
-                }
-                $span->end($end);
+                $this->recordTimed($spanName, $attributes, $start, $end, $failure);
             }
         }
+    }
+
+    /**
+     * @param non-empty-string               $spanName
+     * @param array<non-empty-string, mixed> $attributes
+     */
+    private function recordTimed(string $spanName, array $attributes, int $start, int $end, ?\Throwable $failure = null): void
+    {
+        $span = $this->getTracer()->spanBuilder($spanName)
+            ->setSpanKind(SpanKind::KIND_INTERNAL)
+            ->setStartTimestamp($start)
+            ->setAttribute('cache.pool', $this->poolName)
+            ->setAttributes($attributes)
+            ->startSpan();
+        if (null !== $failure) {
+            SpanFailure::record($span, $failure);
+        }
+        $span->end($end);
     }
 
     protected function isEnabled(): bool

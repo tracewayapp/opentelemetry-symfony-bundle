@@ -54,10 +54,31 @@ the bundle to own these calls, set
 starting the PHP processes.
 
 Keys, values, arguments, connection strings and error text are omitted.
-A missing key leaves the status unset. A thrown exception or a Predis
-error response marks the child span as an error. To verify the integration,
-write a synthetic key, read it, delete it and read it again. Check the four
+A missing key leaves the status unset. Thrown exceptions, Predis error
+responses and `RedisCluster` commands that return `false` with a server
+error mark the child span as an error. Standalone `Redis` can retain an
+earlier error after a successful command, so its integration relies on
+exceptions. The bundle never clears a client's last error.
+
+### Verify Redis tracing
+
+Write a synthetic key, read it, delete it and read it again. Check the four
 spans and confirm that the final cache miss has no error status.
+
+To test a real cluster from a checkout of the bundle, install the development
+dependencies with Composer and run the following command with Docker and
+`curl` available.
+
+```console
+$ e2e/redis-cluster/run.sh
+```
+
+The [test](../e2e/redis-cluster/RedisClusterTest.php) builds the native PHP
+extensions from checksum-verified PECL archives and starts three Redis
+primaries on an isolated loopback network. It checks commands on each
+primary, a server error followed by a cache miss, a thrown exception and
+the attributes and parent of every client span. It publishes no ports and
+removes the cluster and temporary builds on exit.
 
 ## API Platform
 

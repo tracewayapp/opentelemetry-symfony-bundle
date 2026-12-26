@@ -69,6 +69,7 @@ final class ConformanceKernel extends Kernel
                 'baggage' => ['enabled' => $worker, 'allowed_keys' => ['experiment']],
                 'doctrine' => [
                     'record_statements' => $worker ? false : 'sanitized',
+                    'max_spans_per_trace' => $worker ? 2 : 0,
                     'diagnostics' => ['enabled' => $worker, 'repeat_threshold' => 2],
                 ],
                 'captured_request_headers' => ['X-Tenant', 'X-Traceway-Diagnostics'],

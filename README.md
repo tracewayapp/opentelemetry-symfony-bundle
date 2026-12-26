@@ -45,7 +45,8 @@ $ composer require guzzlehttp/guzzle
 ```
 
 If Symfony Flex offers to install the community recipe, accept it to register
-the bundle. Otherwise, add the bundle to the existing array in `config/bundles.php`.
+the bundle. Non-interactive installs can skip community recipes. Check
+`config/bundles.php` and add the bundle to the existing array if it's missing.
 
 ```php
 // config/bundles.php
@@ -66,6 +67,8 @@ like to try the bundle without setting one up, run the [local Grafana demo][demo
 
 The following example sends traces to a Collector listening on port 4318.
 Replace `bookshop` with the name you want to search for in your backend.
+Set `OTEL_SERVICE_NAME` explicitly if the recipe left `%project_name%` in
+your environment file.
 
 ```dotenv
 # .env.local

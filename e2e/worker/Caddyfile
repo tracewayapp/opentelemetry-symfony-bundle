@@ -6,6 +6,11 @@
 }
 :8080 {
     root * /repo/e2e/worker
-    rewrite * /index.php
-    php
+    handle /healthz {
+        respond 204
+    }
+    handle {
+        rewrite * /index.php
+        php
+    }
 }

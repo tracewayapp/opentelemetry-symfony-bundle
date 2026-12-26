@@ -30,13 +30,11 @@ final class OpenSpan
         \E_USER_ERROR => 'E_USER_ERROR',
     ];
 
-    /** @var ContextKeyInterface<self>|null Context lookups compare key identity, so the instance must be reused. */
-    private static ?ContextKeyInterface $key = null;
+    /** @var ContextKeyInterface<self> Context lookups compare key identity, so the instance must be reused. */
+    private static ContextKeyInterface $key;
 
     /** @var array<int, self> Not yet ended, in opening order. */
     private static array $open = [];
-
-    private static bool $shutdownRegistered = false;
 
     /** End time to use when the span is closed by drain() or at shutdown instead of by its owner. */
     public ?int $endTimestamp = null;
@@ -63,18 +61,30 @@ final class OpenSpan
     }
 
     /**
-     * @param string|null $abandonedMessage When set, an enclosing span that closes first marks this one as failed with it
+     * @param ContextInterface|null $parent           Current parent when the caller has already resolved it for sampling
+     * @param string|null           $abandonedMessage When set, an enclosing span that closes first marks this one as failed with it
      */
-    public static function activate(object $owner, SpanInterface $span, ?ContextInterface $context = null, ?string $abandonedMessage = null): self
+    public static function activate(object $owner, SpanInterface $span, ?ContextInterface $context = null, ?string $abandonedMessage = null, ?ContextInterface $parent = null): self
     {
-        $current = Context::getCurrent();
-        $open = new self($span, spl_object_id($owner), $current->get(self::key()), $abandonedMessage);
-        $open->attach($context ?? $current->withContextValue($span));
+        $parent ??= Context::getCurrent();
+        if (!isset(self::$key)) {
+            self::initialize();
+        }
+        $open = new self($span, spl_object_id($owner), $parent->get(self::$key), $abandonedMessage);
+        $open->attach($context ?? $span->storeInContext($parent));
 
         self::$open[spl_object_id($open)] = $open;
-        self::registerShutdown();
 
         return $open;
+    }
+
+    private static function initialize(): void
+    {
+        self::$key = Context::createKey(self::class);
+        // Autoload now. Loading the helper after memory exhaustion can cause a second fatal error.
+        class_exists(MemoryLimit::class);
+        // The SDK moves its own shutdown to the end of the queue, so these spans reach the exporter.
+        register_shutdown_function(self::closeAll(...));
     }
 
     /** Detaches the scope, closing first whatever was left active inside it. */
@@ -173,7 +183,7 @@ final class OpenSpan
 
     private function attach(ContextInterface $context): void
     {
-        $this->context = $context->with(self::key(), $this);
+        $this->context = $context->with(self::$key, $this);
         $this->scope = $this->context->activate();
     }
 
@@ -184,7 +194,7 @@ final class OpenSpan
             return;
         }
 
-        while (null !== ($top = Context::storage()->scope()) && $top->context() !== $this->context && $top->context()->get(self::key()) === $this) {
+        while (null !== ($top = Context::storage()->scope()) && $top->context() !== $this->context && $top->context()->get(self::$key) === $this) {
             $top->detach();
         }
     }
@@ -229,22 +239,5 @@ final class OpenSpan
         }
 
         return false;
-    }
-
-    // The SDK moves its own shutdown to the end of the queue, so these spans still reach the exporter.
-    private static function registerShutdown(): void
-    {
-        if (!self::$shutdownRegistered) {
-            // Autoload now. After memory exhaustion even loading the helper can trigger a second fatal error.
-            class_exists(MemoryLimit::class);
-            self::$shutdownRegistered = true;
-            register_shutdown_function(self::closeAll(...));
-        }
-    }
-
-    /** @return ContextKeyInterface<self> */
-    private static function key(): ContextKeyInterface
-    {
-        return self::$key ??= Context::createKey(self::class);
     }
 }

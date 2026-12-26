@@ -236,6 +236,25 @@ final class MeteredResponseTest extends TestCase
         self::assertArrayHasKey('http.client.request.duration', $this->collectMetrics());
     }
 
+    public function testUnsupportedStreamingReportsTheFailureOnce(): void
+    {
+        $inner = $this->createStub(ResponseInterface::class);
+        $recorder = new MeteredHttpClient(new MockHttpClient(), 'test');
+        $response = new MeteredResponse($inner, $recorder, hrtime(true), ['http.request.method' => 'GET']);
+
+        try {
+            $response->toStream(false);
+            self::fail('Non-streamable responses cannot return a stream.');
+        } catch (\LogicException) {
+        }
+        $response->cancel();
+
+        $points = [...$this->collectMetrics()['http.client.request.duration']->data->dataPoints];
+        self::assertCount(1, $points);
+        self::assertSame(1, $points[0]->count);
+        self::assertSame(\LogicException::class, $points[0]->attributes->get('error.type'));
+    }
+
     public function testStackedTracedResponseCanStream(): void
     {
         $inner = new class implements ResponseInterface, \Symfony\Component\HttpClient\Response\StreamableInterface {

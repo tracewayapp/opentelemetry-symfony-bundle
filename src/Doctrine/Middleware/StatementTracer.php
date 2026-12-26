@@ -77,9 +77,7 @@ final class StatementTracer
             return $op();
         } catch (\Throwable $e) {
             if ($this->shouldTrace()) {
-                $span = $this->startSpan($sql, $start);
-                DbSpanBuilder::recordFailure($span, $e, $this->dbSystem);
-                $span->end();
+                $this->record($sql, $start, Clock::getDefault()->now(), $e, null);
             }
 
             throw $e;

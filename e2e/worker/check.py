@@ -94,8 +94,9 @@ def observe(result):
     retained[number - 1] = live
     latencies.append(elapsed)
     resident.append(rss)
-    if len(latencies) % 100000 == 0:
-        print(f"Checked {len(latencies)} responses", flush=True)
+    if len(latencies) % (min(100000, RPS * 3600) if RPS else 100000) == 0:
+        print(f"Checked {len(latencies)} responses, median RSS {median(resident[-1000:]):.0f} KiB, "
+              f"recent live PHP bytes {[median(values[-500:]) for _, values in workers.values()]}", flush=True)
 
 
 pending = deque()

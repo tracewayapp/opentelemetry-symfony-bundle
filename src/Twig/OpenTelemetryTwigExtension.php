@@ -70,7 +70,7 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
 
     public function enter(Profile $profile): void
     {
-        if (!$profile->isTemplate() || !$this->isEnabled() || SampledOut::isCurrent() || $this->isExcluded($profile->getTemplate())) {
+        if (!$profile->isTemplate() || SampledOut::isCurrent() || !$this->isEnabled() || $this->isExcluded($profile->getTemplate())) {
             return;
         }
 

@@ -30,10 +30,11 @@ final class DoctorCommand extends Command
     protected function configure(): void
     {
         $this
+            ->addOption('production', null, InputOption::VALUE_NONE, 'Include deployment checks and fail on warnings by default')
             ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Output format: text or json', 'text')
             ->addOption('skip-network', null, InputOption::VALUE_NONE, 'Skip checks that perform network I/O (OTLP reachability)')
             ->addOption('only', null, InputOption::VALUE_REQUIRED, 'Comma-separated list of check names to run (default: all)')
-            ->addOption('fail-on', null, InputOption::VALUE_REQUIRED, 'Severity threshold for exit code 1: info, warning, error', 'error')
+            ->addOption('fail-on', null, InputOption::VALUE_REQUIRED, 'Severity threshold for exit code 1: info, warning, error (default: error, or warning with --production)')
             ->addOption('timeout', null, InputOption::VALUE_REQUIRED, 'Network check timeout in seconds', '1.0')
             ->setHelp(<<<'HELP'
 The <info>%command.name%</info> command runs diagnostic checks against the bundle's
@@ -42,6 +43,7 @@ runtime, SDK configuration, and OTLP endpoint reachability.
 Examples:
   <comment>%command.full_name%</comment>
   <comment>%command.full_name% --format=json | jq .summary</comment>
+  <comment>%command.full_name% --production --verbose</comment>
   <comment>%command.full_name% --skip-network --fail-on=warning</comment>
   <comment>%command.full_name% --only=service_name,otlp_endpoint_configured</comment>
 
@@ -61,7 +63,8 @@ HELP);
             return Command::INVALID;
         }
 
-        $failOnRaw = $input->getOption('fail-on');
+        $production = (bool) $input->getOption('production');
+        $failOnRaw = $input->getOption('fail-on') ?? ($production ? 'warning' : 'error');
         try {
             $failOn = Severity::fromName(\is_string($failOnRaw) ? $failOnRaw : 'error');
         } catch (\InvalidArgumentException $e) {
@@ -93,7 +96,7 @@ HELP);
         }
 
         try {
-            $report = $this->runner->run($skipNetwork, $only, $timeout);
+            $report = $this->runner->run($skipNetwork, $only, $timeout, $production);
         } catch (\InvalidArgumentException $e) {
             $output->writeln(\sprintf('<error>%s</error>', $e->getMessage()));
 

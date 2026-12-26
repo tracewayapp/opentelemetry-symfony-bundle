@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Command\Doctor\Check\Connectivity;
 
-use OpenTelemetry\SDK\Common\Configuration\Parser\MapParser;
 use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -13,6 +12,7 @@ use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckResult;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\NetworkCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\SdkEnvironmentCheckInterface;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Support\CheckContext;
+use Traceway\OpenTelemetryBundle\Command\Doctor\Support\TraceHttpProbe;
 
 final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkEnvironmentCheckInterface
 {
@@ -38,6 +38,10 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
 
     public function run(CheckContext $context): CheckResult
     {
+        if (!$context->param('open_telemetry.enabled', true) || $context->sdkDisabled()) {
+            return CheckResult::skipped($this->name(), 'Traceway or the SDK is disabled.');
+        }
+
         $exporter = $context->env->get('OTEL_TRACES_EXPORTER') ?? 'otlp';
         if ('otlp' !== $exporter) {
             return CheckResult::skipped(
@@ -64,10 +68,10 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
             return $this->probeTcp($endpoint, $context->networkTimeoutSeconds);
         }
 
-        // As the exporter does it: the signal's own endpoint is complete, the generic one gets the path of the signal.
-        $probeUrl = $specificEndpoint ?? rtrim(substr($endpoint, 0, strcspn($endpoint, '?#')), '/').'/v1/traces';
+        $probeUrl = TraceHttpProbe::endpoint($context->env);
         try {
-            $headers = $this->configuredHeaders($context);
+            $json = 'http/json' === $protocol;
+            $options = TraceHttpProbe::options($context->env, $json ? '{"resourceSpans":[]}' : '', $json ? 'application/json' : 'application/x-protobuf', $context->networkTimeoutSeconds);
         } catch (\InvalidArgumentException) {
             return CheckResult::error(
                 $this->name(),
@@ -76,35 +80,23 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
             );
         }
 
-        $client = $this->httpClient ?? HttpClient::create([
-            'timeout' => $context->networkTimeoutSeconds,
-            'max_duration' => $context->networkTimeoutSeconds,
-        ]);
-
+        $client = $this->httpClient ?? HttpClient::create();
         $started = microtime(true);
         try {
-            // An export without spans: valid, stored by nobody, and answered as a real one would be.
-            $isJson = 'http/json' === $protocol;
-            $response = $client->request('POST', $probeUrl, [
-                'headers' => ['Content-Type' => $isJson ? 'application/json' : 'application/x-protobuf'] + $headers,
-                'body' => $isJson ? '{"resourceSpans":[]}' : '',
-                'timeout' => $context->networkTimeoutSeconds,
-                'max_duration' => $context->networkTimeoutSeconds,
-                'max_redirects' => 0,
-            ]);
+            $response = $client->request('POST', $probeUrl, $options);
             $statusCode = $response->getStatusCode();
+            $response->cancel();
             $elapsed = (int) round((microtime(true) - $started) * 1000);
 
-            return $this->interpret($statusCode, $elapsed, $endpoint, $probeUrl);
-        } catch (TransportExceptionInterface $e) {
+            return $this->interpret($statusCode, $elapsed, TraceHttpProbe::displayEndpoint($endpoint), TraceHttpProbe::displayEndpoint($probeUrl));
+        } catch (TransportExceptionInterface|\InvalidArgumentException $e) {
             return CheckResult::error(
                 $this->name(),
-                \sprintf('OTLP endpoint unreachable: %s', $e->getMessage()),
+                str_contains($e->getMessage(), 'Could not resolve host') ? 'OTLP endpoint unreachable. Could not resolve host.' : 'The OTLP request failed. Check the address and TLS settings.',
                 'Verify OTEL_EXPORTER_OTLP_ENDPOINT is correct, the collector is running, and any firewall/proxy allows the connection. Use --skip-network to silence this check (e.g. in CI without backend access).',
                 [
-                    'endpoint' => $endpoint,
-                    'probe_url' => $probeUrl,
-                    'error' => $e->getMessage(),
+                    'endpoint' => TraceHttpProbe::displayEndpoint($endpoint),
+                    'probe_url' => TraceHttpProbe::displayEndpoint($probeUrl),
                 ],
             );
         }
@@ -129,20 +121,10 @@ final class OtlpEndpointReachabilityCheck implements NetworkCheckInterface, SdkE
         };
     }
 
-    /** @return array<string, string> */
-    private function configuredHeaders(CheckContext $context): array
-    {
-        $configured = $context->env->get('OTEL_EXPORTER_OTLP_TRACES_HEADERS') ?? $context->env->get('OTEL_EXPORTER_OTLP_HEADERS') ?? '';
-
-        /** @var array<string, string> $headers */
-        $headers = MapParser::parse($configured);
-
-        return array_map(rawurldecode(...), $headers);
-    }
-
     private function probeTcp(string $endpoint, float $timeoutSeconds): CheckResult
     {
         $parsed = parse_url(str_contains($endpoint, '://') ? $endpoint : 'tcp://'.$endpoint);
+        $endpoint = TraceHttpProbe::displayEndpoint($endpoint);
         $host = \is_array($parsed) ? ($parsed['host'] ?? null) : null;
 
         if (!\is_array($parsed) || null === $host) {

@@ -29,12 +29,20 @@ final class TraceableConnectionDbal3 extends AbstractConnectionMiddleware
 
     public function query(string $sql): Result
     {
-        return $this->tracer->statement($sql, fn (): Result => parent::query($this->tracer->withContext($sql)));
+        if (!$this->tracer->shouldTrace()) {
+            return parent::query($sql);
+        }
+
+        return $this->tracer->traceStatement($sql, fn (): Result => parent::query($this->tracer->withContext($sql)));
     }
 
     public function exec(string $sql): int
     {
-        return (int) $this->tracer->statement($sql, fn () => parent::exec($this->tracer->withContext($sql)));
+        if (!$this->tracer->shouldTrace()) {
+            return (int) parent::exec($sql);
+        }
+
+        return (int) $this->tracer->traceStatement($sql, fn () => parent::exec($this->tracer->withContext($sql)));
     }
 
     public function beginTransaction(): bool

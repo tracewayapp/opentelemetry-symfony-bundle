@@ -128,6 +128,12 @@ jobs:
             phpunit: '^13.0'
             coverage: false
             fail_on_deprecation: true
+          - php: '8.6'
+            symfony: '8.2.*'
+            dbal: '^4.0'
+            phpunit: '^13.0'
+            coverage: false
+            fail_on_deprecation: true
     steps:
       - uses: actions/checkout@v7
 
@@ -135,6 +141,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
+          extensions: mbstring, pdo_sqlite
           coverage: ${{ matrix.coverage && 'xdebug' || 'none' }}
 
       # Symfony AI needs PHP 8.2 and Symfony 7.3; its tests are skipped without it.

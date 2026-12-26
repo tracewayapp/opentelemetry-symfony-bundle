@@ -26,9 +26,19 @@ const EXPECTED_METRICS = [
 $report = json_decode((string) file_get_contents($argv[1]), true, 512, \JSON_THROW_ON_ERROR);
 
 $problems = $names = [];
-$visit = static function (mixed $node, array $path) use (&$visit, &$problems, &$names): void {
+$exceptionLog = $exceptionEvent = false;
+$visit = static function (mixed $node, array $path) use (&$visit, &$problems, &$names, &$exceptionLog, &$exceptionEvent): void {
     if (!is_array($node)) {
         return;
+    }
+    if ('exception' === ($node['event_name'] ?? null)) {
+        $exceptionLog = true;
+        if (empty($node['trace_id']) || empty($node['span_id'])) {
+            $problems['Exception log missing trace or span ID'] = true;
+        }
+    }
+    if ('exception' === ($node['name'] ?? null) && isset($node['timestamp'])) {
+        $exceptionEvent = true;
     }
     if (is_string($node['name'] ?? null)) {
         $path[] = $node['name'];
@@ -49,6 +59,11 @@ $visit = static function (mixed $node, array $path) use (&$visit, &$problems, &$
     }
 };
 $visit($report['samples'] ?? [], []);
+
+$mode = getenv('OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN');
+if ($exceptionLog !== in_array($mode, ['logs', 'logs/dup'], true) || $exceptionEvent !== ('logs' !== $mode)) {
+    $problems['Unexpected exception signal for '.($mode ?: 'span events')] = true;
+}
 
 foreach (array_diff([...EXPECTED_SPANS, ...EXPECTED_METRICS], array_keys($names)) as $missing) {
     $problems["$missing: never reached the checker"] = true;

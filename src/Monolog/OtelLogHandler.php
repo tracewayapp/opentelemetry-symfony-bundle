@@ -14,12 +14,16 @@ use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Logs\LoggerInterface;
 use OpenTelemetry\API\Logs\LogRecordBuilderInterface;
 use OpenTelemetry\API\Logs\Severity;
-use OpenTelemetry\SDK\Common\Exception\StackTraceFormatter;
+use OpenTelemetry\API\Trace\Span;
 use Symfony\Component\ErrorHandler\Error\OutOfMemoryError;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Messenger\FailedMessageContext;
 use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Traceway\OpenTelemetryBundle\Util\ExceptionSignal;
 use Traceway\OpenTelemetryBundle\Util\MemoryLimit;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
@@ -105,19 +109,34 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                 ->setTimestamp(((int) $record->datetime->format('Uu')) * 1000)
                 ->setSeverityNumber(Severity::fromPsr3($record->level->toPsrLogLevel()))
                 ->setSeverityText($record->level->getName())
-                ->setBody(UrlSanitizer::sanitizeText($this->interpolate($record)));
+                ->setBody(Redaction::field('log.body', $this->interpolate($record)));
+
+            $context = FailedMessageContext::forException($record->context['exception'] ?? null, $record->extra);
+            if (null !== $context) {
+                $builder->setContext($context);
+            }
+            $emitted = null;
 
             $contextPrefix = $this->unprefixedAttributes ? '' : 'monolog.context.';
             $extraPrefix = $this->unprefixedAttributes ? '' : 'monolog.extra.';
 
             foreach ($record->context as $key => $value) {
                 if ('exception' === $key && $value instanceof \Throwable) {
-                    $builder->setException($value);
-                    $builder->setAttribute('exception.message', UrlSanitizer::sanitizeText($value->getMessage()));
-                    $builder->setAttribute('exception.stacktrace', UrlSanitizer::sanitizeText(StackTraceFormatter::format($value)));
+                    if (null !== ExceptionSignal::mode()) {
+                        $spanContext = (null === $context ? Span::getCurrent() : Span::fromContext($context))->getContext();
+                        if ($spanContext->isValid()) {
+                            if (ExceptionSignal::alreadyEmitted($value, $spanContext->getTraceId())) {
+                                // Keep the application log, without another copy of the exception.
+                                continue;
+                            }
+                            $builder->setEventName('exception');
+                            $emitted = [$value, $spanContext->getTraceId()];
+                        }
+                    }
+                    $builder->setException($value)->setAttributes(SpanFailure::attributes($value));
                     continue;
                 }
-                $this->setAttribute($builder, $contextPrefix.$key, $value);
+                $this->setAttribute($builder, $contextPrefix, (string) $key, $value);
             }
 
             [$file, $line, $function] = $this->resolveCodeAttributes($record->extra);
@@ -140,13 +159,16 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
                 if (\in_array($key, self::INTROSPECTION_EXTRA_KEYS, true)) {
                     continue;
                 }
-                $this->setAttribute($builder, $extraPrefix.$key, $value);
+                $this->setAttribute($builder, $extraPrefix, (string) $key, $value);
             }
 
             $builder->emit();
+            if (null !== $emitted) {
+                ExceptionSignal::remember(...$emitted);
+            }
         } catch (\Throwable $e) {
             // A logging handler must never take down the thing being logged about.
-            error_log(\sprintf('OtelLogHandler: failed to export log record: %s', $e->getMessage()));
+            error_log(\sprintf('OtelLogHandler: failed to export log record: %s', SpanFailure::text($e->getMessage())));
         } finally {
             $this->emitting = false;
         }
@@ -259,17 +281,28 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
     private function interpolate(LogRecord $record): string
     {
         try {
-            return (new PsrLogMessageProcessor())($record)->message;
+            if (!str_contains($record->message, '{')) {
+                return $record->message;
+            }
+            $context = $record->context;
+            foreach ($context as $name => $value) {
+                if (Redaction::sensitive((string) $name) || Redaction::sensitive('monolog.context.'.$name) || ($value instanceof \Throwable && Redaction::sensitive('exception.message'))) {
+                    $context[$name] = Redaction::MASK;
+                }
+            }
+
+            return (new PsrLogMessageProcessor())($record->with(context: $context))->message;
         } catch (\Throwable) {
             return $record->message;
         }
     }
 
     /** Context keys can be field names a client made up, and OpenTelemetry has no empty ones. */
-    private function setAttribute(LogRecordBuilderInterface $builder, string $key, mixed $value): void
+    private function setAttribute(LogRecordBuilderInterface $builder, string $prefix, string $key, mixed $value): void
     {
         if ('' !== $key) {
-            $builder->setAttribute(Utf8::scrub($key), $this->toAttributeValue($value));
+            $hidden = Redaction::sensitive($key) || Redaction::sensitive($prefix.$key);
+            $builder->setAttribute(Utf8::scrub($prefix.$key), $hidden ? Redaction::MASK : $this->toAttributeValue($value));
         }
     }
 
@@ -306,6 +339,6 @@ final class OtelLogHandler extends AbstractProcessingHandler implements ResetInt
             }
         }
 
-        return UrlSanitizer::sanitizeText(json_encode($normalized, \JSON_UNESCAPED_SLASHES | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '[unserializable]');
+        return json_encode(Redaction::structured($normalized), \JSON_UNESCAPED_SLASHES | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '[unserializable]';
     }
 }

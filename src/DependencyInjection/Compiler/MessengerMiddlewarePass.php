@@ -6,6 +6,11 @@ namespace Traceway\OpenTelemetryBundle\DependencyInjection\Compiler;
 
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\Messenger\EventListener\SendFailedMessageToFailureTransportListener;
+use Traceway\OpenTelemetryBundle\Ai\ContentMiddleware;
+use Traceway\OpenTelemetryBundle\Messenger\FailureSenderLocator;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMetricsMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 
@@ -21,12 +26,14 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
 {
     /** Service id => the pre-4.1 class-name id an application may still list in its bus config. */
     private const OPENTELEMETRY_MIDDLEWARE_IDS = [
+        'open_telemetry.ai.content_middleware' => ContentMiddleware::class,
         'open_telemetry.messenger.middleware' => OpenTelemetryMiddleware::class,
         'open_telemetry.messenger.metrics_middleware' => OpenTelemetryMetricsMiddleware::class,
     ];
 
     /** Service id => parameter holding its all_buses option. */
     private const ALL_BUSES_PARAMETERS = [
+        'open_telemetry.ai.content_middleware' => 'open_telemetry.ai.all_buses',
         'open_telemetry.messenger.middleware' => 'open_telemetry.traces.messenger.all_buses',
         'open_telemetry.messenger.metrics_middleware' => 'open_telemetry.metrics.messenger.all_buses',
     ];
@@ -55,6 +62,8 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
+        $this->observeFailureSenders($container);
+
         /** @var array<string, list<string>> $middlewareByBus */
         $middlewareByBus = [];
 
@@ -75,6 +84,22 @@ final class MessengerMiddlewarePass implements CompilerPassInterface
         // Also for a bus whose configuration lists the tracing middleware by hand.
         foreach (array_keys($middlewareByBus + $container->findTaggedServiceIds('messenger.bus')) as $busId) {
             $this->insertDispatchContext($container, $busId.'.middleware');
+        }
+    }
+
+    private function observeFailureSenders(ContainerBuilder $container): void
+    {
+        $listenerId = 'messenger.failure.send_failed_message_to_failure_transport_listener';
+        if (!$container->hasDefinition('open_telemetry.messenger.worker_metrics') || !$container->hasDefinition($listenerId)) {
+            return;
+        }
+
+        // A failed event can result in a retry, a rejection or a send that throws.
+        // Observe only the sender Symfony uses to forward the final failure.
+        $listener = $container->getDefinition($listenerId);
+        $locator = $listener->getArguments()[0] ?? null;
+        if (SendFailedMessageToFailureTransportListener::class === $listener->getClass() && $locator instanceof Reference) {
+            $listener->replaceArgument(0, new Definition(FailureSenderLocator::class, [$locator, new Reference('open_telemetry.messenger.worker_metrics')]));
         }
     }
 

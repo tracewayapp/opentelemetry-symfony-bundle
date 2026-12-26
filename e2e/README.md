@@ -155,6 +155,29 @@ below one second. The exporter benchmark allows up to 250 ms at p95 for a
 20-span batch. These thresholds catch large regressions. Use the
 [4.3 measurements][measurements] as an example of how to report local results.
 
+## Checking a Rolling Upgrade and Runtime Cost
+
+From the project root, install the development dependencies and use a
+trusted checkout of the release you are upgrading from.
+
+```console
+$ composer install
+$ python3 e2e/performance/check.py /path/to/4.2.1
+$ REQUESTS=100000 KEEP_ALIVE=1 PROTOCOL=http/protobuf bash e2e/worker/run.sh
+```
+
+The comparison uses the same dependencies for both versions. It serializes
+a Messenger envelope with the older code and checks its parent and trace
+IDs with the current code. It then compares five rounds of DBAL, Cache
+and Twig operations with a 25% median regression limit. The workload
+requires SQLite. Keep other benchmarks off the same host during the run.
+
+The long worker test checks live PHP memory after garbage collection. Each
+worker's median over the last 500 requests must stay within 1 MiB of the
+median over the 500 requests before its midpoint. GitHub Actions runs this
+check weekly and on manual E2E runs. Pull requests use the shorter worker
+test with both wire formats.
+
 ## Extending the Tests
 
 Add a behavior to [the scenario][scenario] and its expected output to

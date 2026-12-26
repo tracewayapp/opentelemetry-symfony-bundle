@@ -5,6 +5,26 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
+### 4.4 development branch
+
+See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
+
+- Add a compile-time switch for automatic instrumentation, independent
+  Doctrine connection filters and opt-in Symfony Lock acquisition spans.
+- Read propagation headers on demand. Skip work for dropped DBAL, cache
+  and Twig spans. A connection opened before SDK initialization can now
+  start tracing later.
+- Correlate Messenger failure logs and add optional queue, retry,
+  failure transport, in-flight and worker memory measurements.
+- Add common field redaction, AI content exclusions and the OpenTelemetry
+  exception log migration modes.
+- Add production checks, configuration and instrumentation reports, an
+  explicit OTLP/HTTP test export and a Collector recovery counter.
+- Add a PHP 8.6 CI job, a queued-message upgrade check, relative performance
+  checks and a scheduled 100,000-request worker run.
+
+### 4.3 release preparation
+
 The following changes are planned for 4.3.0. See the [4.3 upgrade guide][upgrade]
 for configuration examples, compatibility checks and worker test results.
 

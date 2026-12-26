@@ -75,13 +75,26 @@ final class ConsoleSubscriberTest extends TestCase
     {
         $command = new Command('traceway:doctor');
         $output = new NullOutput();
-        foreach ([['--format' => 'json'], ['--skip-network' => true]] as $options) {
+        foreach ([['--format' => 'json'], ['--skip-network' => true], ['--production' => true]] as $options) {
             $input = new ArrayInput($options);
             $this->subscriber->onCommand(new ConsoleCommandEvent($command, $input, $output));
             $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, $output, Command::SUCCESS));
         }
         self::assertCount(0, $this->exporter->getSpans());
         self::assertNull(Context::storage()->scope());
+    }
+
+    public function testDiagnosticCommandsDoNotProduceCommandSpans(): void
+    {
+        foreach (['traceway:test-export', 'traceway:debug:instrumentation', 'traceway:debug:config'] as $name) {
+            $command = new Command($name);
+            $input = new ArrayInput([]);
+            $output = new NullOutput();
+            $this->subscriber->onCommand(new ConsoleCommandEvent($command, $input, $output));
+            $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, $output, Command::SUCCESS));
+            self::assertNull(Context::storage()->scope());
+        }
+        self::assertCount(0, $this->exporter->getSpans());
     }
 
     public function testSubscribedEvents(): void

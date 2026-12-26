@@ -14,9 +14,6 @@ final class CapturedHeaders
     public const REQUEST = 'http.request.header.';
     public const RESPONSE = 'http.response.header.';
 
-    /** Recorded as present, never with their value. */
-    private const CREDENTIALS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-traceway-diagnostics', 'x-profile-token'];
-
     /**
      * @param self::REQUEST|self::RESPONSE   $prefix
      * @param list<string>                   $names
@@ -31,7 +28,7 @@ final class CapturedHeaders
             $name = strtolower($name);
             $captured = $values($name);
             if ([] !== $captured) {
-                $attributes[$prefix.$name] = \in_array($name, self::CREDENTIALS, true) ? ['REDACTED'] : array_map(Utf8::scrub(...), $captured);
+                $attributes[$prefix.$name] = Redaction::sensitive($name) || Redaction::sensitive($prefix.$name) ? [Redaction::MASK] : array_map(UrlSanitizer::sanitizeText(...), $captured);
             }
         }
 

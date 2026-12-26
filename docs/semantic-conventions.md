@@ -91,9 +91,31 @@ text and maps levels to severity numbers. For example, `notice` maps to
 
 An exception in the log context can populate `exception.type`,
 `exception.message` and `exception.stacktrace`. Introspection data can add
-`code.file.path`, `code.line.number` and `code.function.name`. On traces,
-the bundle records exceptions as span events. You can [filter HTTP
-exception events][request] independently of log export.
+`code.file.path`, `code.line.number` and `code.function.name`.
+
+The [OpenTelemetry exception migration][exceptions] lets you move
+instrumentation exceptions from span events to log records. Set
+`OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN` in the environment of your PHP
+processes and restart workers after changing it.
+
+| Value | Span event | Exception log |
+| --- | --- | --- |
+| Unset or unrecognized | Yes | No |
+| `logs/dup` | Yes | Yes |
+| `logs` | No | Yes |
+
+Start with `logs/dup` and check that the SDK exports logs and your backend
+can find the `exception` event by trace ID. Then switch to `logs`. The
+instrumentation uses the OpenTelemetry logger provider directly, so
+Monolog export is optional. Without an active log exporter, `logs` leaves
+you with no exported exception detail from this instrumentation.
+
+The signal choice preserves the span's status and `error.type` rules.
+[HTTP exception filters][request] still apply. If the Monolog bridge and
+instrumentation see the same exception object on the same trace, the
+first log carries the exception details. The application log message is
+preserved. Review [field redaction](privacy.md#masking-fields) before
+exporting either signal.
 
 ## Bundle-Specific Attributes
 
@@ -106,6 +128,7 @@ convention.
 | `cache.*`, `traceway.cache.*` | Cache operation details and aggregate hit and miss counts |
 | `scheduler.*`, `messaging.message.class`, `messenger.retry_count` | Scheduled work, message types and retries |
 | `traceway.messaging.queue.duration` | Estimated seconds from dispatch to processing |
+| `traceway.lock.*` | Lock mode, blocking behavior and acquisition result |
 | `traceway.db.*`, `traceway.spans_dropped` | Query totals, diagnostic detail and limits |
 | `traceway.distributed_trace_id` | Application-supplied distributed trace identifier |
 
@@ -149,3 +172,4 @@ names or values in the changelog.
 [logs]: https://opentelemetry.io/docs/specs/otel/logs/data-model/
 [request]: configuration.md#request-details
 [clients]: configuration.md#using-a-custom-guzzle-handler
+[exceptions]: https://opentelemetry.io/docs/specs/semconv/exceptions/exceptions-logs/

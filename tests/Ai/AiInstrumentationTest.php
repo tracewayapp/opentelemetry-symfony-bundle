@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Ai;
 
+use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
@@ -18,6 +19,7 @@ use Symfony\AI\Agent\Toolbox\ToolFactory\MemoryToolFactory;
 use Symfony\AI\Platform\Capability;
 use Symfony\AI\Platform\FinishReason\FinishReason;
 use Symfony\AI\Platform\FinishReason\FinishReasonCase;
+use Symfony\AI\Platform\Message\Content\Thinking;
 use Symfony\AI\Platform\Message\Message;
 use Symfony\AI\Platform\Message\MessageBag;
 use Symfony\AI\Platform\Model;
@@ -32,6 +34,9 @@ use Symfony\AI\Platform\Result\ToolCallResult;
 use Symfony\AI\Platform\Test\MockPlatformFactory;
 use Symfony\AI\Platform\TokenUsage\TokenUsage;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
+use Traceway\OpenTelemetryBundle\Ai\ContentPolicy;
 use Traceway\OpenTelemetryBundle\Ai\ContentRecorder;
 use Traceway\OpenTelemetryBundle\Ai\GenAi;
 use Traceway\OpenTelemetryBundle\Ai\GenAiMetrics;
@@ -39,6 +44,8 @@ use Traceway\OpenTelemetryBundle\Ai\TracedAgent;
 use Traceway\OpenTelemetryBundle\Ai\TracedPlatform;
 use Traceway\OpenTelemetryBundle\Ai\TracedToolbox;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\AiInstrumentationPass;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
+use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Tests\Fixtures\WeatherTool;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
@@ -148,6 +155,55 @@ final class AiInstrumentationTest extends TestCase
         self::assertSame('[{"type":"text","content":"Be brief"}]', $attributes->get('gen_ai.system_instructions'));
         self::assertSame('[{"role":"user","parts":[{"type":"text","content":"Weather in Belgrade?"}]}]', $attributes->get('gen_ai.input.messages'));
         self::assertStringContainsString('"Sunny"', (string) $attributes->get('gen_ai.output.messages'));
+    }
+
+    public function testContentExclusionsAlsoApplyToToolCallsInConversationHistory(): void
+    {
+        $recorder = new ContentRecorder(excluded: ['tool_arguments', 'tool_results', 'system_instructions', 'reasoning']);
+        $tool = new ToolCall('one', 'weather', ['city' => 'private']);
+        $call = new ToolCallResult([$tool]);
+        $messages = new MessageBag(
+            Message::forSystem('private'),
+            Message::ofUser('weather'),
+            Message::ofAssistant(new Thinking('private'), $call),
+            Message::ofToolCall($tool, 'private'),
+        );
+        $input = $recorder->input($messages);
+        self::assertArrayNotHasKey('gen_ai.system_instructions', $input);
+        self::assertStringNotContainsString('private', $input['gen_ai.input.messages']);
+        self::assertStringContainsString('weather', $input['gen_ai.input.messages']);
+        self::assertStringNotContainsString('private', $recorder->output($call, null)['gen_ai.output.messages']);
+        $recorder = new ContentRecorder(excluded: ['input_messages', 'output_messages']);
+        self::assertSame([], $recorder->input('private'));
+        self::assertSame([], $recorder->output(new TextResult('private'), null));
+        self::assertSame('{"password":"REDACTED"}', $recorder->value(['password' => 'private']));
+    }
+
+    public function testExcludedRouteOverridesAuthorizedDiagnosticsForDeferredResult(): void
+    {
+        $stack = new RequestStack();
+        $stack->push(new Request(attributes: ['_route' => 'private']));
+        $policy = new ContentPolicy($stack, ['private'], []);
+        $platform = new TracedPlatform(MockPlatformFactory::createPlatform(static fn () => 'answer'), 'openai', policy: $policy);
+        $root = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
+        $scope = MainSpan::contextFor($root)->activate();
+        (new Capture(false, false, new ContentRecorder(), 0))->attach($root);
+        try {
+            $result = $platform->invoke('gpt-5', self::messages());
+            $stack->pop();
+            self::assertSame('answer', $result->asText());
+            $attributes = $this->span('chat gpt-5')->getAttributes();
+            self::assertNull($attributes->get('gen_ai.input.messages'));
+            self::assertNull($attributes->get('gen_ai.output.messages'));
+            self::assertNull($attributes->get('gen_ai.system_instructions'));
+            self::assertSame('gpt-5', $attributes->get('gen_ai.request.model'));
+            $platform->invoke('allowed', 'question')->asText();
+            self::assertStringContainsString('answer', $this->span('chat allowed')->getAttributes()->get('gen_ai.output.messages'));
+        } finally {
+            Capture::detach($root);
+            $scope->detach();
+            $root->end();
+        }
     }
 
     /** @return iterable<string, array{bool}> */

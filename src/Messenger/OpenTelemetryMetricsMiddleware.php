@@ -71,6 +71,7 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
         private readonly string $meterName = 'opentelemetry-symfony',
         array $excludedQueues = [],
         private readonly MessagingAttributes $messaging = new MessagingAttributes(),
+        private readonly ?WorkerMetrics $worker = null,
     ) {
         $this->excludedQueues = array_values($excludedQueues);
     }
@@ -107,12 +108,14 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
 
         $start = hrtime(true);
         $system = $this->messaging->receiver($envelope);
+        $active = $this->worker?->begin($envelope, $destination);
         $recorded = false;
-        $record = function (?\Throwable $e) use ($system, $destination, $start, &$recorded): void {
+        $record = function (?\Throwable $e) use ($system, $destination, $start, &$recorded, &$active): void {
             if ($recorded) {
                 return;
             }
             $recorded = true;
+            $active = null;
 
             try {
                 $this->record($system, $destination, $start, $e);
@@ -139,6 +142,17 @@ final class OpenTelemetryMetricsMiddleware implements MiddlewareInterface, Reset
 
     private function handleDispatch(Envelope $envelope, StackInterface $stack): Envelope
     {
+        if (null !== $this->worker) {
+            // A metrics-only producer has no traceparent to carry the dispatch timestamp.
+            $stamp = $envelope->last(TraceContextStamp::class);
+            if (null === $stamp?->getSentAt()) {
+                if (null !== $stamp) {
+                    $envelope = $envelope->withoutAll(TraceContextStamp::class);
+                }
+                $envelope = $envelope->with(new TraceContextStamp($stamp?->getHeaders() ?? [], microtime(true)));
+            }
+        }
+
         $start = hrtime(true);
         $exception = null;
 

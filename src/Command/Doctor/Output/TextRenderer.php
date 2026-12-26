@@ -61,8 +61,12 @@ final class TextRenderer implements RendererInterface
             $tag,
             $glyph,
             $tag,
-            $this->escape($check->result->message),
+            ($output->isVerbose() ? '['.$this->escape($check->name).'] ' : '').$this->escape($check->result->message),
         ));
+
+        if ($output->isVerbose() && [] !== $check->result->details) {
+            $output->writeln('    '.json_encode($check->result->details, \JSON_UNESCAPED_SLASHES | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
+        }
 
         if (null !== $check->result->remediation) {
             $output->writeln(\sprintf(

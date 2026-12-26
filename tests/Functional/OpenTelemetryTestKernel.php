@@ -84,6 +84,10 @@ final class OpenTelemetryTestKernel extends Kernel
                 'php_errors' => ['log' => true],
             ], $frameworkConfig));
 
+            if (isset($frameworkConfig['lock'])) {
+                $container->setAlias('test.lock_factory', 'lock.factory')->setPublic(true);
+            }
+
             $container->setDefinition(NoopMessengerMiddleware::class, new Definition(NoopMessengerMiddleware::class));
             $container->register(TenantSpanProcessor::class, TenantSpanProcessor::class);
             $container->register(AlwaysOnSampler::class, AlwaysOnSampler::class);

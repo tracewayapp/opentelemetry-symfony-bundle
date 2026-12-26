@@ -90,9 +90,12 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         $commandName = $this->resolveCommandName($command);
 
         // A self-export could contact the collector in offline mode or append a span to the JSON report.
+        if (\in_array($commandName, ['traceway:test-export', 'traceway:debug:instrumentation', 'traceway:debug:config'], true)) {
+            return;
+        }
         if ('traceway:doctor' === $commandName) {
             $input = $event->getInput();
-            if ($input->hasParameterOption('--skip-network') || 'json' === $input->getParameterOption('--format')) {
+            if ($input->hasParameterOption(['--skip-network', '--production']) || 'json' === $input->getParameterOption('--format')) {
                 return;
             }
         }

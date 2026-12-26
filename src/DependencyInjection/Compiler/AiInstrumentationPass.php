@@ -30,7 +30,7 @@ final class AiInstrumentationPass implements CompilerPassInterface
             return;
         }
 
-        /** @var array{traces: bool, metrics: bool, meter_name: string, record_content: bool, max_content_length: int} $config */
+        /** @var array{traces: bool, metrics: bool, meter_name: string, record_content: bool, max_content_length: int, excluded_content?: list<string>} $config */
         $config = $container->getParameter('open_telemetry.ai');
         if (!$config['traces'] && !$config['metrics']) {
             return;
@@ -41,7 +41,10 @@ final class AiInstrumentationPass implements CompilerPassInterface
             $container->setDefinition('open_telemetry.ai.metrics', (new Definition(GenAiMetrics::class, [$config['meter_name']]))->addTag('kernel.reset', ['method' => 'reset']));
             $shared['$metrics'] = new Reference('open_telemetry.ai.metrics');
         }
-        $content = $config['record_content'] ? ['$content' => new Definition(ContentRecorder::class, [$config['max_content_length']])] : [];
+        if ($container->hasDefinition('open_telemetry.ai.content_policy')) {
+            $shared['$policy'] = new Reference('open_telemetry.ai.content_policy');
+        }
+        $content = $config['record_content'] ? ['$content' => new Definition(ContentRecorder::class, [$config['max_content_length'], $config['excluded_content'] ?? []])] : [];
 
         foreach ($container->findTaggedServiceIds('ai.platform') as $id => $tags) {
             $name = self::name($tags, $id);

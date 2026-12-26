@@ -22,6 +22,7 @@ use Traceway\OpenTelemetryBundle\Mailer\MeteredTransports;
 use Traceway\OpenTelemetryBundle\Mailer\TraceableMailer;
 use Traceway\OpenTelemetryBundle\Mailer\TraceableTransports;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
+use Traceway\OpenTelemetryBundle\Metrics\MeterRegistryInterface;
 use Traceway\OpenTelemetryBundle\Metrics\MetricFlusher;
 use Traceway\OpenTelemetryBundle\Metrics\MetricFlusherInterface;
 use Traceway\OpenTelemetryBundle\Monolog\OtelLogHandler;
@@ -42,6 +43,42 @@ final class OpenTelemetryExtensionTest extends TestCase
         self::assertTrue($container->has(ConsoleSubscriber::class));
         self::assertTrue($container->has(OpenTelemetryMiddleware::class));
         self::assertTrue($container->hasAlias(TracingInterface::class));
+    }
+
+    public function testDisablingTheBundleOmitsAutomaticInstrumentationAndKeepsManualServices(): void
+    {
+        $container = $this->buildContainer([
+            'enabled' => false,
+            'traces' => ['lock' => true, 'kernel' => true],
+            'metrics' => ['enabled' => true, 'doctrine' => true],
+            'logs' => ['export' => true],
+            'sdk' => ['enabled' => true],
+        ]);
+
+        self::assertTrue($container->has(TracingInterface::class));
+        self::assertTrue($container->has(MeterRegistryInterface::class));
+        self::assertTrue($container->has(MetricFlusherInterface::class));
+        self::assertTrue($container->has('open_telemetry.current_trace'));
+        self::assertFalse($container->has(OtelMetricsFlushSubscriber::class));
+        foreach (['enabled', 'traces.enabled', 'traces.lock.enabled', 'metrics.enabled', 'cache_enabled', 'logs.export.enabled'] as $parameter) {
+            self::assertFalse($container->getParameter('open_telemetry.'.$parameter), $parameter);
+        }
+        self::assertFalse($container->hasParameter('open_telemetry.sdk.config'));
+        foreach (['http_server.subscriber', 'console.subscriber', 'routing.route_template_cache_warmer', 'messenger.middleware', 'doctrine.tracing_middleware', 'doctrine.metrics_middleware', 'kernel.event_dispatcher'] as $service) {
+            self::assertFalse($container->has('open_telemetry.'.$service), $service);
+        }
+    }
+
+    public function testDoctrineConnectionsAreScopedIndependently(): void
+    {
+        $container = $this->buildContainer([
+            'traces' => ['doctrine' => ['connections' => ['primary', 'primary', 'replica']]],
+            'metrics' => ['enabled' => true, 'doctrine' => ['enabled' => true, 'connections' => ['reporting']]],
+        ]);
+
+        self::assertSame([['connection' => 'primary'], ['connection' => 'replica']], $container->getDefinition('open_telemetry.doctrine.tracing_middleware')->getTag('doctrine.middleware'));
+        self::assertSame([['connection' => 'reporting']], $container->getDefinition('open_telemetry.doctrine.metrics_middleware')->getTag('doctrine.middleware'));
+        self::assertSame([[]], $this->buildContainer([])->getDefinition('open_telemetry.doctrine.tracing_middleware')->getTag('doctrine.middleware'));
     }
 
     public function testMetricFlushIsRegisteredWithMetrics(): void

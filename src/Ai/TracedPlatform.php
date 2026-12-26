@@ -29,6 +29,7 @@ final class TracedPlatform implements PlatformInterface, ResetInterface
         private readonly bool $isTraced = true,
         private readonly ?GenAiMetrics $metrics = null,
         private readonly ?ContentRecorder $content = null,
+        private readonly ?ContentPolicy $policy = null,
     ) {
     }
 
@@ -45,7 +46,7 @@ final class TracedPlatform implements PlatformInterface, ResetInterface
             GenAi::REQUEST_MODEL => GenAi::modelName($model),
         ];
 
-        $content = $this->content ?? Capture::current()?->ai;
+        $content = $this->policy?->denied() ? null : ($this->content ?? Capture::current()?->ai);
         $open = null;
         if ($isTraced) {
             $span = $this->getTracer()->spanBuilder($attributes[GenAi::OPERATION].' '.$attributes[GenAi::REQUEST_MODEL])

@@ -112,7 +112,7 @@ final class CheckRunnerTest extends TestCase
     public function testThrowingCheckBecomesErrorResult(): void
     {
         $runner = $this->makeRunner([
-            $this->throwingCheck('explodes', new \RuntimeException('boom')),
+            $this->throwingCheck('explodes', new \RuntimeException('Authorization: Bearer private')),
             $this->okCheck('survives'),
         ]);
 
@@ -122,7 +122,7 @@ final class CheckRunnerTest extends TestCase
         $explodes = $this->findByName($report, 'explodes');
         self::assertSame(Status::Error, $explodes->result->status);
         self::assertStringContainsString('RuntimeException', $explodes->result->message);
-        self::assertStringContainsString('boom', $explodes->result->message);
+        self::assertStringNotContainsString('private', json_encode($explodes->result, \JSON_THROW_ON_ERROR));
 
         $survives = $this->findByName($report, 'survives');
         self::assertSame(Status::Ok, $survives->result->status);

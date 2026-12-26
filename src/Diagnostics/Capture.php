@@ -6,8 +6,8 @@ namespace Traceway\OpenTelemetryBundle\Diagnostics;
 
 use OpenTelemetry\API\Trace\SpanInterface;
 use Traceway\OpenTelemetryBundle\Ai\ContentRecorder;
-use Traceway\OpenTelemetryBundle\Doctrine\Middleware\SqlSummary;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
 /** @internal Diagnostic privileges follow the local request span, never incoming or outgoing baggage. */
@@ -62,7 +62,7 @@ final class Capture
         --$this->remaining;
         $span?->addEvent('traceway.db.query', [
             'db.system.name' => $system,
-            'db.query.text' => Utf8::cut(SqlSummary::maskLiterals($sql, $system), 2048),
+            'db.query.text' => Utf8::cut(Redaction::sql($sql, $system, true), 2048),
             'traceway.db.query.duration' => $duration / 1e9,
         ]);
     }

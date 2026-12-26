@@ -23,9 +23,10 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
 
     /**
      * @param array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool} $diagnostics
+     * @param list<string>                                                                                                                                       $excludedAiContent
      * @param Options                                                                                                                                            $profiling
      */
-    public function __construct(private readonly string $directory, private readonly array $diagnostics, private readonly array $profiling)
+    public function __construct(private readonly string $directory, private readonly array $diagnostics, private readonly array $profiling, private readonly array $excludedAiContent = [])
     {
         $this->active = new \WeakMap();
     }
@@ -50,7 +51,7 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
             $token = $request->headers->get('X-Traceway-Diagnostics');
             $authorized = $d['enabled'] && null !== $token && \strlen($d['token']) >= 32 && hash_equals($d['token'], $token) && $this->admit();
             if ($authorized) {
-                $capture = new Capture($d['capture_kernel_events'], $d['capture_cache'], $d['capture_ai_content'] ? new ContentRecorder(2048) : null, $d['max_statements']);
+                $capture = new Capture($d['capture_kernel_events'], $d['capture_cache'], $d['capture_ai_content'] ? new ContentRecorder(2048, $this->excludedAiContent) : null, $d['max_statements']);
                 $capture->attach($span);
                 $this->active[$request] = [$span, null];
             }

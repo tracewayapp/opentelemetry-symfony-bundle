@@ -10,6 +10,7 @@ use Symfony\Component\Console\ConsoleEvents;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
  * Flushes the OTel LoggerProvider on request and command termination.
@@ -51,7 +52,7 @@ final class OtelLoggerFlushSubscriber implements EventSubscriberInterface
                 $provider->forceFlush();
             }
         } catch (\Throwable $e) {
-            error_log(\sprintf('OtelLoggerFlushSubscriber: forceFlush failed: %s', $e->getMessage()));
+            error_log(\sprintf('OtelLoggerFlushSubscriber: forceFlush failed: %s', SpanFailure::text($e->getMessage())));
         }
     }
 }

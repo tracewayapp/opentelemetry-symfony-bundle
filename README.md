@@ -135,7 +135,10 @@ before recording additional data.
 | Deploy PHP-FPM or long-running workers | [Deployment][deploy] |
 | Reduce overhead or export volume | [Performance][performance] |
 | Check attribute names and coverage | [Semantic conventions][semconv] |
-| Prepare for the upcoming 4.3 release | [Upgrade guide and test results][upgrade] |
+| Protect credentials, SQL and AI content | [Privacy controls](docs/privacy.md) |
+| Check a deployment or send a test span | [CLI diagnostics](docs/doctor.md) |
+| Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
+| Evaluate the 4.4 development branch | [What's new and verification results](docs/4.4.md) |
 
 The documentation on this branch includes unreleased changes. If you use a
 published version, select its Git tag or check the [release history][changes].

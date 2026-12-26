@@ -19,6 +19,8 @@ use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Transport\Serialization\StampHeaderMapperInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Traceway\OpenTelemetryBundle\Ai\ContentMiddleware;
+use Traceway\OpenTelemetryBundle\Ai\ContentPolicy;
 use Traceway\OpenTelemetryBundle\Command\Doctor\Check\CheckInterface;
 use Traceway\OpenTelemetryBundle\DataCollector\TraceDataCollector;
 use Traceway\OpenTelemetryBundle\Diagnostics\DiagnosticsSubscriber;
@@ -41,10 +43,12 @@ use Traceway\OpenTelemetryBundle\Mailer\MeteredTransports;
 use Traceway\OpenTelemetryBundle\Mailer\TraceableMailer;
 use Traceway\OpenTelemetryBundle\Mailer\TraceableTransports;
 use Traceway\OpenTelemetryBundle\Messenger\DispatchContextMiddleware;
+use Traceway\OpenTelemetryBundle\Messenger\FailedMessageContext;
 use Traceway\OpenTelemetryBundle\Messenger\MessagingAttributes;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMetricsMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 use Traceway\OpenTelemetryBundle\Messenger\TraceContextHeaderMapper;
+use Traceway\OpenTelemetryBundle\Messenger\WorkerMetrics;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistry;
 use Traceway\OpenTelemetryBundle\Metrics\MeterRegistryInterface;
 use Traceway\OpenTelemetryBundle\Metrics\MetricFlusher;
@@ -64,7 +68,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         $configs = $container->getExtensionConfig($this->getAlias());
 
         try {
-            /** @var array{logs: array{export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}} $config */
+            /** @var array{enabled: bool, logs: array{export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}} $config */
             $config = $this->processConfiguration(new Configuration(), $configs);
         } catch (\Symfony\Component\Config\Definition\Exception\InvalidTypeException $e) {
             if ($this->containsEnvPlaceholder($configs)) {
@@ -74,7 +78,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             throw $e;
         }
 
-        if ($config['logs']['export']['enabled']) {
+        if ($config['enabled'] && $config['logs']['export']['enabled']) {
             if (!$container->hasExtension('monolog')) {
                 throw new \LogicException('The "open_telemetry.logs.export.enabled" option requires symfony/monolog-bundle to be installed and enabled. Run "composer require symfony/monolog-bundle" or set "logs.export.enabled: false".');
             }
@@ -106,11 +110,25 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
     public function load(array $configs, ContainerBuilder $container): void
     {
         $configuration = new Configuration();
-        /** @var array{diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, doctrine: array{enabled: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int}, cache: array{enabled: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int}, kernel: array{enabled: bool}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>}, doctrine: array{enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
+        /** @var array{enabled: bool, privacy: array{redacted_fields: list<string>}, diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, lock: array{enabled: bool}, doctrine: array{connections: list<string>, enabled: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int}, cache: array{enabled: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int, excluded_routes: list<string>, excluded_commands: list<string>, excluded_messages: list<string>, excluded_content: list<string>}, kernel: array{enabled: bool}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>, worker: bool}, doctrine: array{connections: list<string>, enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
         $config = $this->processConfiguration($configuration, $configs);
+
+        $container->setParameter('open_telemetry.enabled', $config['enabled']);
+        $container->setParameter('open_telemetry.privacy.redacted_fields', $config['privacy']['redacted_fields']);
+        $manualMetrics = $config['metrics']['enabled'];
+        $manualTracing = $config['traces']['enabled'];
+        if (!$config['enabled']) {
+            // Keep manual services available to application code. Omit listeners and decorators altogether.
+            $config['traces']['enabled'] = $config['metrics']['enabled'] = $config['sdk']['enabled'] = false;
+            $config['logs']['correlation']['enabled'] = $config['logs']['export']['enabled'] = false;
+            $config['diagnostics']['enabled'] = $config['profiling']['enabled'] = false;
+        }
 
         $loader = new YamlFileLoader($container, new FileLocator(\dirname(__DIR__, 2).'/config'));
         $loader->load('services.yaml');
+        if (!$config['enabled']) {
+            self::remove($container, 'open_telemetry.routing.route_template_cache_warmer', \Traceway\OpenTelemetryBundle\Routing\RouteTemplateCacheWarmer::class);
+        }
 
         // Applications' own checks get the tag the doctor collects, as docs/doctor.md promises.
         $container->registerForAutoconfiguration(CheckInterface::class)->addTag('traceway.doctor.check');
@@ -180,6 +198,9 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 
         if (!$tracingEnabled || !$traces['flush']['enabled']) {
             self::remove($container, 'open_telemetry.traces.flush_subscriber', OtelTracesFlushSubscriber::class);
+        } elseif (!$config['logs']['export']['enabled']) {
+            $container->getDefinition('open_telemetry.traces.flush_subscriber')
+                ->setArgument('$exceptionLogs', new Definition(OtelLoggerFlushSubscriber::class));
         }
 
         $container->setParameter('open_telemetry.traces.record_user_id', $tracingEnabled && $traces['record_user_id']);
@@ -188,14 +209,16 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         $container->setParameter('open_telemetry.http_client.propagate_to', $traces['http_client']['propagate_to']);
         $container->setParameter('open_telemetry.traces.redacted_query_parameters', $traces['redacted_query_parameters']);
 
-        if ($tracingEnabled) {
+        if ($manualTracing) {
             self::register($container, 'open_telemetry.current_trace', new Definition(CurrentTrace::class, [$traces['trace_url']]));
 
             if ($this->isTwigAvailable()) {
                 self::register($container, 'open_telemetry.twig.trace_extension', (new Definition(TraceExtension::class, [new Reference('open_telemetry.current_trace')]))->addTag('twig.extension'));
             }
+        }
 
-            // Collected by the profiler, so only where there is one; without it nothing refers to the service and it is removed.
+        if ($tracingEnabled) {
+            // The profiler collects this service only when enabled.
             self::register($container, 'open_telemetry.data_collector', (new Definition(TraceDataCollector::class, [new Reference('open_telemetry.current_trace')]))->addTag('data_collector', ['id' => 'open_telemetry', 'template' => TraceDataCollector::getTemplate()]));
         }
 
@@ -210,6 +233,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 
         $schedulerEnabled = $tracingEnabled && $traces['scheduler']['enabled'] && $this->isSchedulerAvailable();
 
+        $workerMetrics = $config['metrics']['enabled'] && $config['metrics']['messenger']['enabled'] && $config['metrics']['messenger']['worker'] && $this->isMessengerAvailable();
         if ($messengerTracingEnabled && $this->isMessengerAvailable()) {
             $container->getDefinition('open_telemetry.messenger.middleware')
                 ->setArgument('$tracerName', $tracerName)
@@ -218,11 +242,13 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
                 ->setArgument('$excludedMessages', array_values(array_unique($traces['messenger']['excluded_messages'])));
             self::register($container, 'open_telemetry.messenger.dispatch_context_middleware', new Definition(DispatchContextMiddleware::class));
 
-            if (interface_exists(StampHeaderMapperInterface::class)) {
-                self::register($container, 'open_telemetry.messenger.trace_context_header_mapper', (new Definition(TraceContextHeaderMapper::class))->addTag('messenger.stamp_header_mapper'));
-            }
+            self::register($container, 'open_telemetry.messenger.failed_message_context', (new Definition(FailedMessageContext::class))->addTag('kernel.event_subscriber'));
         } else {
             self::remove($container, 'open_telemetry.messenger.middleware', OpenTelemetryMiddleware::class);
+        }
+
+        if (($messengerTracingEnabled || $workerMetrics) && interface_exists(StampHeaderMapperInterface::class)) {
+            self::register($container, 'open_telemetry.messenger.trace_context_header_mapper', (new Definition(TraceContextHeaderMapper::class, [$workerMetrics, $messengerTracingEnabled]))->addTag('messenger.stamp_header_mapper'));
         }
 
         if ($schedulerEnabled) {
@@ -233,6 +259,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             self::register($container, 'open_telemetry.scheduler.subscriber', $schedulerDef);
         }
 
+        $container->setParameter('open_telemetry.traces.lock.enabled', $tracingEnabled && $traces['lock']['enabled'] && class_exists(\Symfony\Component\Lock\LockFactory::class));
         $container->setParameter('open_telemetry.traces.doctrine.enabled', $tracingEnabled && $traces['doctrine']['enabled'] && $this->isDoctrineAvailable());
 
         if ($tracingEnabled && $traces['doctrine']['enabled'] && $this->isDoctrineAvailable()) {
@@ -249,7 +276,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
                 self::register($container, 'open_telemetry.doctrine.span_budget', new Definition(DbSpanBudget::class, [$traces['doctrine']['max_spans_per_trace']]));
                 $definition->setArgument('$spanBudget', new Reference('open_telemetry.doctrine.span_budget'));
             }
-            $definition->addTag('doctrine.middleware');
+            self::tagDoctrineMiddleware($definition, $traces['doctrine']['connections']);
             self::register($container, 'open_telemetry.doctrine.tracing_middleware', $definition);
         }
 
@@ -280,14 +307,33 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             'metrics' => $config['metrics']['enabled'] && $config['metrics']['ai']['enabled'],
             'meter_name' => $config['metrics']['meter_name'],
             'record_content' => $traces['ai']['record_content'],
+            'excluded_content' => $traces['ai']['excluded_content'],
             'max_content_length' => $traces['ai']['max_content_length'],
         ]);
 
         $diagnostics = $config['diagnostics'];
+        $ai = $traces['ai'];
+        if ($tracingEnabled && $ai['enabled']
+            && ($ai['record_content'] || ($diagnostics['enabled'] && $diagnostics['capture_ai_content']))
+            && ([] !== $ai['excluded_routes'] || [] !== $ai['excluded_commands'] || [] !== $ai['excluded_messages'])) {
+            $policy = new Definition(ContentPolicy::class, [
+                new Reference('request_stack', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+                $ai['excluded_routes'], $ai['excluded_commands'],
+            ]);
+            if ([] !== $ai['excluded_commands']) {
+                $policy->addTag('kernel.event_subscriber');
+            }
+            self::register($container, 'open_telemetry.ai.content_policy', $policy);
+            if ([] !== $ai['excluded_messages'] && $this->isMessengerAvailable()) {
+                self::register($container, 'open_telemetry.ai.content_middleware', new Definition(ContentMiddleware::class, [$ai['excluded_messages']]));
+                $container->setParameter('open_telemetry.ai.all_buses', true);
+            }
+        }
+
         $profiling = $config['profiling'];
         if ($tracingEnabled && ($diagnostics['enabled'] || $profiling['enabled'])) {
             $subscriber = new Definition(DiagnosticsSubscriber::class, [
-                '%kernel.cache_dir%', $diagnostics, $profiling,
+                '%kernel.cache_dir%', $diagnostics, $profiling, $ai['excluded_content'],
             ]);
             $subscriber->addTag('kernel.event_subscriber');
             $subscriber->addTag('kernel.reset', ['method' => 'reset']);
@@ -347,7 +393,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             $sampler = new Reference('open_telemetry.sampler');
         }
 
-        if ('w3c' !== $propagator || 'default' !== $idGenerator) {
+        if ($config['enabled'] && ('w3c' !== $propagator || 'default' !== $idGenerator)) {
             if (!$this->isXRayAvailable()) {
                 throw new \LogicException('X-Ray support requires "open-telemetry/contrib-aws". Run: composer require open-telemetry/contrib-aws');
             }
@@ -360,7 +406,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             self::register($container, 'open_telemetry.xray.bootstrapper', $xrayDef);
         }
 
-        if ('default' === $idGenerator && ([] !== $traces['span_processors'] || null !== $sampler)) {
+        if ($config['enabled'] && 'default' === $idGenerator && ([] !== $traces['span_processors'] || null !== $sampler)) {
             $bootstrapper = new Definition(SdkBootstrapper::class, [$spanProcessors, $sampler]);
             $bootstrapper->setPublic(true);
             self::register($container, 'open_telemetry.sdk.bootstrapper', $bootstrapper);
@@ -369,18 +415,20 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         $metrics = $config['metrics'];
         $meterName = $metrics['meter_name'];
 
-        if ($metrics['enabled']) {
+        if ($manualMetrics) {
             $container->getDefinition('open_telemetry.metrics.registry')
                 ->setArgument('$meterName', $meterName);
         } else {
             self::remove($container, 'open_telemetry.metrics.registry', MeterRegistry::class, MeterRegistryInterface::class);
         }
 
-        if ($metrics['enabled'] && $metrics['flush']['enabled']) {
+        if ($manualMetrics && $metrics['flush']['enabled']) {
             $container->getDefinition('open_telemetry.metrics.flusher')
                 ->setArgument('$intervalSeconds', $metrics['flush']['interval']);
         } else {
             self::remove($container, 'open_telemetry.metrics.flusher', MetricFlusher::class, MetricFlusherInterface::class);
+        }
+        if (!$metrics['enabled'] || !$metrics['flush']['enabled']) {
             self::remove($container, 'open_telemetry.metrics.flush_subscriber', OtelMetricsFlushSubscriber::class);
         }
 
@@ -388,6 +436,12 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             $container->getDefinition('open_telemetry.messenger.metrics_middleware')
                 ->setArgument('$meterName', $meterName)
                 ->setArgument('$excludedQueues', $metrics['messenger']['excluded_queues']);
+            if ($workerMetrics) {
+                self::register($container, 'open_telemetry.messenger.worker_metrics', (new Definition(WorkerMetrics::class, [$meterName, $metrics['messenger']['excluded_queues']]))
+                    ->addTag('kernel.event_subscriber'));
+                $container->getDefinition('open_telemetry.messenger.metrics_middleware')
+                    ->setArgument('$worker', new Reference('open_telemetry.messenger.worker_metrics'));
+            }
         } else {
             self::remove($container, 'open_telemetry.messenger.metrics_middleware', OpenTelemetryMetricsMiddleware::class);
         }
@@ -395,7 +449,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         if ($metrics['enabled'] && $metrics['doctrine']['enabled'] && $this->isDoctrineAvailable()) {
             $definition = new Definition(DoctrineMeteredMiddleware::class);
             $definition->setArgument('$meterName', $meterName);
-            $definition->addTag('doctrine.middleware');
+            self::tagDoctrineMiddleware($definition, $metrics['doctrine']['connections']);
             self::register($container, 'open_telemetry.doctrine.metrics_middleware', $definition);
         }
 
@@ -494,6 +548,19 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
     private function isHttpClientAvailable(): bool
     {
         return interface_exists(HttpClientInterface::class);
+    }
+
+    /** @param list<string> $connections */
+    private static function tagDoctrineMiddleware(Definition $definition, array $connections): void
+    {
+        if ([] === $connections) {
+            $definition->addTag('doctrine.middleware');
+
+            return;
+        }
+        foreach (array_unique($connections) as $connection) {
+            $definition->addTag('doctrine.middleware', ['connection' => $connection]);
+        }
     }
 
     private function isDoctrineAvailable(): bool

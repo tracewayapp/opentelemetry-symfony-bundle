@@ -8,6 +8,7 @@ use Composer\InstalledVersions;
 use OpenTelemetry\API\Behavior\LogsMessagesTrait;
 use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
+use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpKernel\Bundle\Bundle;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\AiInstrumentationPass;
@@ -15,6 +16,8 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\CacheTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\GuzzleClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientMetricsPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\InstrumentationReportPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\LockTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
@@ -22,6 +25,7 @@ use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Metrics\TemporalityResolver;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 
 final class OpenTelemetryBundle extends Bundle
@@ -82,14 +86,20 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new GuzzleClientTracingPass());
         $container->addCompilerPass(new HttpClientMetricsPass());
         $container->addCompilerPass(new CacheTracingPass());
+        $container->addCompilerPass(new LockTracingPass());
         $container->addCompilerPass(new MessengerMiddlewarePass(), priority: 10);
         $container->addCompilerPass(new UserIdPass());
         $container->addCompilerPass(new AiInstrumentationPass());
+        $container->addCompilerPass(new InstrumentationReportPass(), PassConfig::TYPE_BEFORE_REMOVING);
     }
 
     public function boot(): void
     {
         parent::boot();
+
+        if ($this->container?->hasParameter('open_telemetry.enabled') && false === $this->container->getParameter('open_telemetry.enabled')) {
+            return;
+        }
 
         // Independent of sdk.enabled: the DebugScope cost applies to any app whose spans get activated.
         $this->disableDebugScopes($this->usePutEnv());
@@ -117,6 +127,9 @@ final class OpenTelemetryBundle extends Bundle
 
     private function applyProcessWideOptions(): void
     {
+        /** @var list<string> $fields */
+        $fields = $this->container?->hasParameter('open_telemetry.privacy.redacted_fields') ? $this->container->getParameter('open_telemetry.privacy.redacted_fields') : [];
+        Redaction::configure($fields);
         SampledOut::expectOwnSampler(true === $this->container?->hasParameter('open_telemetry.traces.own_sampler'));
 
         if (null !== $this->container && $this->container->hasParameter('open_telemetry.traces.redacted_query_parameters')) {
@@ -253,6 +266,10 @@ final class OpenTelemetryBundle extends Bundle
      */
     private function mergeEnvVariable(string $name, array $values, bool $usePutEnv): void
     {
+        if ([] === $values) {
+            return;
+        }
+
         // An unset %env(default::VAR)% resolves to null.
         $values = array_map(
             static fn (mixed $value): string => \is_bool($value) ? ($value ? 'true' : 'false') : (string) $value,

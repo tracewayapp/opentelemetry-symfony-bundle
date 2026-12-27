@@ -147,7 +147,9 @@ before recording additional data.
 | Move from Worldia | [Migration guide](docs/migrating-from-worldia.md) |
 | Check a deployment or send test traces, metrics and logs | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
-| Prepare for 4.4 | [What's new and verification results](docs/4.4.md) |
+| Upgrade to 4.4 | [What's new and verification results](docs/4.4.md) |
+| Try controller tracing and runtime switches in 4.5 | [4.5 guide and measurements](docs/4.5.md) |
+| Profile a request or customize uploads | [Excimer and Pyroscope](docs/profiling.md) |
 
 The documentation on this branch includes unreleased changes. If you use a
 published version, select its Git tag or check the [release history][changes].

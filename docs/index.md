@@ -102,6 +102,7 @@ such header by default.
 
 ## Find Your Next Step
 
+- Try [controller tracing and runtime switches in 4.5](4.5.md).
 - Review [4.4 changes and verification](4.4.md), including the worker
   tests and the checks for deployments upgrading from 4.2.1.
 - [Limit baggage, select AI operations and investigate repeated queries](diagnostics.md).
@@ -137,7 +138,7 @@ such header by default.
 [xray]: aws-xray.md
 [doctor]: doctor.md
 [diagnostics]: 4.3.md#authorized-request-diagnostics
-[profiling]: 4.3.md#request-profiling
+[profiling]: profiling.md
 [deploy]: ../DEPLOYMENT.md
 [perf]: performance.md
 [privacy]: configuration.md#what-leaves-your-application

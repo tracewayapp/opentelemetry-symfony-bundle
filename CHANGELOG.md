@@ -5,7 +5,34 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
-### Preparing for 4.4.0
+### Added
+
+- [Trace just the controller](docs/4.5.md) with `traces.kernel.mode: controller`.
+  Enabling kernel tracing without a mode keeps full event tracing.
+- Enable [bounded asynchronous profile uploads](docs/profiling.md),
+  add labels with Symfony services or supply your own profile transport.
+- Use [runtime switches](docs/configuration.md#runtime-switches) for
+  profiling, cache, Doctrine and Twig. A service can decide whether to
+  trace each cache, DBAL or Twig operation or profile a request.
+- Compare [matched HTTP and cache workloads](e2e/comparison/README.md)
+  in CI and benchmark sanitized DBAL queries against 4.4.0.
+
+### Changed
+
+- Reuse SDK tracers across worker resets when the provider stays the
+  same. Keep Symfony 8.2 listener compilation available with kernel tracing.
+- Reduce request bookkeeping and repeated lookups on cache reads.
+  Skip unnecessary callbacks when masking SQL literals.
+
+### Fixed
+
+- Avoid memory growth when reading native samples with Excimer 1.2.6.
+- Account for response listeners that change the final HTTP status after
+  a controller throws.
+
+## [4.4.0] - 2026-12-27
+
+### Highlights
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 
@@ -785,7 +812,8 @@ This is a **conformance major**: a full pass aligning every instrumentation with
 - Messenger root spans for task-oriented backends (Traceway, Sentry)
 - 58 unit tests with 131 assertions
 
-[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.1...HEAD
+[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.4.0...HEAD
+[4.4.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.1...v4.4.0
 [4.2.1]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.0.0...v4.1.0

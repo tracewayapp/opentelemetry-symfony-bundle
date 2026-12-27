@@ -141,6 +141,10 @@ final class OpenSpan
     /** Ends every span the owner still has open, newest first. */
     public static function drain(object $owner): void
     {
+        if ([] === self::$open) {
+            return;
+        }
+
         $ownerId = spl_object_id($owner);
         foreach (array_reverse(self::$open) as $open) {
             if ($open->ownerId === $ownerId) {

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Traceway\OpenTelemetryBundle\Diagnostics;
+namespace Traceway\OpenTelemetryBundle\Profiling;
 
 use Traceway\OpenTelemetryBundle\Tests\Diagnostics\RequestProfileTest;
 

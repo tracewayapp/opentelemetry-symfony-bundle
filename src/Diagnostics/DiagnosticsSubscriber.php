@@ -13,21 +13,36 @@ use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Ai\ContentRecorder;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\SwitchDecision;
+use Traceway\OpenTelemetryBundle\Profiling\ProfileLabelProviderInterface;
+use Traceway\OpenTelemetryBundle\Profiling\ProfileTransportInterface;
+use Traceway\OpenTelemetryBundle\Profiling\PyroscopeTransport;
 
 /** @phpstan-import-type Options from RequestProfile */
 final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInterface
 {
     /** @var \WeakMap<Request, array{SpanInterface, ?RequestProfile}> */
     private \WeakMap $active;
+    private ?ProfileTransportInterface $transport = null;
 
     /**
      * @param array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool} $diagnostics
      * @param list<string>                                                                                                                                       $excludedAiContent
      * @param Options                                                                                                                                            $profiling
+     * @param (\Closure(): ProfileTransportInterface)|null                                                                                                       $profileTransport
+     * @param iterable<ProfileLabelProviderInterface>                                                                                                            $labelProviders
      */
-    public function __construct(private readonly string $directory, private readonly array $diagnostics, private readonly array $profiling, private readonly array $excludedAiContent = [])
-    {
+    public function __construct(
+        private readonly string $directory,
+        private readonly array $diagnostics,
+        private readonly array $profiling,
+        private readonly array $excludedAiContent = [],
+        private readonly ?\Closure $profileTransport = null,
+        private readonly iterable $labelProviders = [],
+        private readonly ?InstrumentationSwitchInterface $switch = null,
+    ) {
         $this->active = new \WeakMap();
     }
 
@@ -48,27 +63,16 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
         }
         try {
             $d = $this->diagnostics;
-            $token = $request->headers->get('X-Traceway-Diagnostics');
-            $authorized = $d['enabled'] && null !== $token && \strlen($d['token']) >= 32 && hash_equals($d['token'], $token) && $this->admit();
+            $token = $d['enabled'] ? $request->headers->get('X-Traceway-Diagnostics') : null;
+            $authorized = null !== $token && \strlen($d['token']) >= 32 && hash_equals($d['token'], $token) && $this->admit();
             if ($authorized) {
                 $capture = new Capture($d['capture_kernel_events'], $d['capture_cache'], $d['capture_ai_content'] ? new ContentRecorder(2048, $this->excludedAiContent) : null, $d['max_statements']);
                 $capture->attach($span);
                 $this->active[$request] = [$span, null];
             }
 
-            $p = $this->profiling;
-            if ($p['enabled'] && ($authorized || ($p['request_rate'] > 0 && random_int(1, 1_000_000) <= 1_000_000 * $p['request_rate']))) {
-                if (!RequestProfile::validEndpoint($p['endpoint'])) {
-                    Health::record('profile.configuration');
-
-                    return;
-                }
-                if (!\extension_loaded('excimer') || !\extension_loaded('curl') || ('cpu' === $p['clock'] && !\defined('EXCIMER_CPU'))) {
-                    Health::record('profile.unavailable');
-
-                    return;
-                }
-                $this->active[$request] = [$span, new RequestProfile($p)];
+            if (null !== $profile = $this->startProfile($authorized)) {
+                $this->active[$request] = [$span, $profile];
             }
         } catch (\Throwable) {
             Health::record('diagnostics.failure');
@@ -79,6 +83,10 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
     {
         $request = $event->getRequest();
         if (!isset($this->active[$request])) {
+            if ($this->transport instanceof PyroscopeTransport) {
+                $this->transport->reap();
+            }
+
             return;
         }
 
@@ -86,7 +94,9 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
         unset($this->active[$request]);
         Capture::detach($span);
         try {
-            $profile?->send($span);
+            if (null !== $profile && null !== $this->transport) {
+                $profile->send($span, $this->transport, $request, $this->labelProviders);
+            }
         } catch (\Throwable) {
             Health::record('profile.failure');
         }
@@ -94,11 +104,59 @@ final class DiagnosticsSubscriber implements EventSubscriberInterface, ResetInte
 
     public function reset(): void
     {
+        if ($this->transport instanceof PyroscopeTransport) {
+            $this->transport->reap();
+        }
         foreach ($this->active as [$span, $profile]) {
             Capture::detach($span);
             $profile?->stop();
         }
         $this->active = new \WeakMap();
+    }
+
+    private function startProfile(bool $authorized): ?RequestProfile
+    {
+        $p = $this->profiling;
+        if (!$p['enabled'] || !($p['active'] ?? true)) {
+            return null;
+        }
+        $rate = $p['request_rate'];
+        if (!$authorized && ($rate <= 0 || ($rate < 1 && random_int(1, 1_000_000) > 1_000_000 * $rate))) {
+            return null;
+        }
+
+        if (null !== $this->switch && !SwitchDecision::allows($this->switch, 'profiling', 'request')) {
+            return null;
+        }
+
+        if (null === $this->transport && null === $this->profileTransport && !RequestProfile::validEndpoint($p['endpoint'])) {
+            Health::record('profile.configuration');
+
+            return null;
+        }
+        if (!\extension_loaded('excimer') || ('cpu' === $p['clock'] && !\defined('EXCIMER_CPU'))) {
+            Health::record('profile.unavailable');
+
+            return null;
+        }
+        $this->transport ??= null !== $this->profileTransport ? ($this->profileTransport)() : new PyroscopeTransport(
+            $p['endpoint'], $p['timeout_ms'], $p['async'] ?? false, $p['max_in_flight'] ?? 4, $p['upload_deadline_ms'] ?? 5,
+        );
+        if ($this->transport instanceof PyroscopeTransport) {
+            if (!$this->transport->available()) {
+                Health::record('profile.unavailable');
+
+                return null;
+            }
+            $this->transport->reap();
+            if ($this->transport->full()) {
+                Health::record('profile.upload.full');
+
+                return null;
+            }
+        }
+
+        return new RequestProfile($p);
     }
 
     /** Shared per cache directory. Contention or an unwritable cache denies the request. */

@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Connection;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 
 final class TraceableDriver extends AbstractDriverMiddleware
 {
@@ -23,10 +24,11 @@ final class TraceableDriver extends AbstractDriverMiddleware
         bool $propagateContext = false,
         int $maxStatementLength = 0,
         ?QueryDiagnostics $diagnostics = null,
+        ?InstrumentationSwitchInterface $switch = null,
     ) {
         parent::__construct($driver);
 
-        $this->options = new DbTracingOptions($tracerName, $recordStatements, $sanitizeStatements, $onlyWithParent, $spanBudget, $minDurationMs, $propagateContext, $maxStatementLength, $diagnostics);
+        $this->options = new DbTracingOptions($tracerName, $recordStatements, $sanitizeStatements, $onlyWithParent, $spanBudget, $minDurationMs, $propagateContext, $maxStatementLength, $diagnostics, $switch);
     }
 
     public function connect(array $params): Connection
@@ -35,7 +37,7 @@ final class TraceableDriver extends AbstractDriverMiddleware
         $dbSystem = DbSystemResolver::forDriver($this, $params);
         $tracer = $this->tracerFor($dbSystem, $params);
 
-        $connection = $tracer->onlyFailure('CONNECT', fn (): Connection => parent::connect($params));
+        $connection = $tracer->onlyFailure('connect', 'CONNECT', fn (): Connection => parent::connect($params));
 
         $connectedSystem = DbSystemResolver::forConnection($dbSystem, $connection);
         if ($connectedSystem !== $dbSystem) {

@@ -9,7 +9,9 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
+use OpenTelemetry\SDK\Trace\Span as SdkSpan;
 use OpenTelemetry\SemConv\Attributes\CodeAttributes;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -44,8 +46,9 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
  *     │  └─ SELECT article
  *     └─ kernel.response
  *
- * Each kernel event gets an INTERNAL span, and so does the controller, from the end of
+ * In controller mode only the controller gets an INTERNAL span, from the end of
  * kernel.controller_arguments to the next kernel event of the same request.
+ * Full mode and diagnostic captures also trace the kernel events.
  *
  * Decorates event_dispatcher at priority 1: the profiler's TraceableEventDispatcher stays
  * on top in dev and keeps seeing every listener.
@@ -57,12 +60,12 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
     public const EVENT_ATTRIBUTE = 'kernel.event';
 
     /**
+     * kernel.request is timed separately, once its listeners have started the request span.
      * kernel.finish_request and kernel.terminate are left out: the request span's scope is
      * detached during the former, so a span around it would be detached out of order, and
      * the latter runs with no active scope while the request span ends in its last listener.
      */
-    private const TRACED_EVENTS = [
-        KernelEvents::REQUEST,
+    private const STEP_EVENTS = [
         KernelEvents::CONTROLLER,
         KernelEvents::CONTROLLER_ARGUMENTS,
         KernelEvents::VIEW,
@@ -85,6 +88,8 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
     /** @var \WeakMap<Request, OpenSpan> */
     private \WeakMap $controllers;
 
+    private readonly bool $traceEvents;
+
     /** @var array<int, array{Request, list<array{SpanInterface, \Throwable, int}>}> Failed steps, held until the request's final status is known. */
     private array $failures = [];
 
@@ -93,8 +98,11 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         private readonly string $tracerName = 'opentelemetry-symfony',
         private readonly int $errorStatusThreshold = 500,
         private readonly bool $onDemandOnly = false,
+        string $mode = 'full',
+        private readonly bool $captureKernelEvents = true,
     ) {
         $this->controllers = new \WeakMap();
+        $this->traceEvents = !$onDemandOnly && 'full' === $mode;
     }
 
     /**
@@ -112,57 +120,112 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
             return $this->dispatcher->dispatch($event, $eventName);
         }
 
-        if (\in_array($eventName, self::CONTROLLER_END_EVENTS, true)) {
+        if (0 !== \count($this->controllers) && \in_array($eventName, self::CONTROLLER_END_EVENTS, true)) {
             $this->endController($event);
         }
 
-        if ($event instanceof ResponseEvent || $event instanceof TerminateEvent) {
-            $this->settleFailures($event->getRequest(), $event->getResponse()->getStatusCode());
-        } elseif ($event instanceof FinishRequestEvent) {
-            $this->settleFailures($event->getRequest(), null);
-        }
-
-        if (!\in_array($eventName, self::TRACED_EVENTS, true) || !$this->isEnabled()) {
+        // In controller mode, only argument resolution starts a span. A failed
+        // controller still needs the later response, finish or terminate event.
+        if (!$this->traceEvents && !$this->captureKernelEvents && [] === $this->failures && KernelEvents::CONTROLLER_ARGUMENTS !== $eventName) {
             return $this->dispatcher->dispatch($event, $eventName);
         }
 
-        if (KernelEvents::REQUEST === $eventName) {
-            return $this->dispatchRequest($event);
+        if ([] !== $this->failures) {
+            if ($event instanceof TerminateEvent) {
+                $this->settleFailures($event->getRequest(), $event->getResponse()->getStatusCode());
+            } elseif ($event instanceof FinishRequestEvent) {
+                $this->settleFailures($event->getRequest(), null);
+            }
         }
-
-        $parent = Context::getCurrent();
-        $parentSpan = Span::fromContext($parent);
-        if (($this->onDemandOnly && !Capture::current()?->kernel) || !$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
-            return $this->dispatcher->dispatch($event, $eventName);
-        }
-
-        $span = $this->getTracer()->spanBuilder($eventName)
-            ->setParent($parent)
-            ->setAttribute(self::EVENT_ATTRIBUTE, $eventName)
-            ->startSpan();
-        $step = OpenSpan::activate($this, $span);
 
         try {
-            $this->callListeners($event, $eventName);
+            $this->dispatchKernel($event, $eventName);
         } catch (\Throwable $e) {
-            $this->holdFailure($event->getRequest(), $step->release(), $e);
-
-            // Nothing handles an exception thrown while handling one, so no response follows and no other span records it.
-            if ($event instanceof ExceptionEvent) {
-                SpanFailure::recordException($span, $e);
+            // An exception listener failed. No response or finish event will follow.
+            if ($event instanceof ExceptionEvent && [] !== $this->failures) {
                 $this->settleFailures($event->getRequest(), null);
             }
 
             throw $e;
         }
 
-        $step->end();
-
-        if ($event instanceof ControllerArgumentsEvent) {
-            $this->startController($event);
+        // A response listener may still replace the error page or change its status.
+        if ([] !== $this->failures && $event instanceof ResponseEvent) {
+            $this->settleFailures($event->getRequest(), $event->getResponse()->getStatusCode());
         }
 
         return $event;
+    }
+
+    private function dispatchKernel(KernelEvent $event, string $eventName): void
+    {
+        // Diagnostics authorizes captures during kernel.request. Only time that event
+        // when full tracing is enabled or a capture could start in one of its listeners.
+        if (KernelEvents::REQUEST === $eventName && ($this->traceEvents || $this->captureKernelEvents) && $this->isEnabled()) {
+            $this->dispatchRequest($event);
+
+            return;
+        }
+
+        if (!\in_array($eventName, self::STEP_EVENTS, true)) {
+            $this->dispatcher->dispatch($event, $eventName);
+
+            return;
+        }
+
+        $traceEvent = $this->traceEvents || ($this->captureKernelEvents && Capture::current()?->kernel);
+        $parent = $traceEvent && $this->isEnabled() ? self::parentContext() : null;
+        if (null !== $parent) {
+            $this->dispatchStep($event, $eventName, $parent);
+        } else {
+            $this->dispatcher->dispatch($event, $eventName);
+        }
+
+        if (!$event instanceof ControllerArgumentsEvent) {
+            return;
+        }
+
+        // A traced step restores its parent on exit. In controller mode this is the
+        // first point at which we need a tracer or a sampling decision.
+        if (!$traceEvent && !$this->onDemandOnly && $this->isEnabled()) {
+            $parent = self::parentContext();
+        }
+        if (null !== $parent) {
+            $this->startController($event, $parent);
+        }
+    }
+
+    /** @param non-empty-string $eventName */
+    private function dispatchStep(KernelEvent $event, string $eventName, ContextInterface $parent): void
+    {
+        $span = $this->getTracer()->spanBuilder($eventName)
+            ->setParent($parent)
+            ->setAttribute(self::EVENT_ATTRIBUTE, $eventName)
+            ->startSpan();
+        $step = OpenSpan::activate($this, $span, parent: $parent);
+
+        try {
+            $this->dispatcher->dispatch($event, $eventName);
+        } catch (\Throwable $e) {
+            $this->holdFailure($event->getRequest(), $step->release(), $e);
+
+            // Nothing handles an exception thrown while handling one, so no response follows and no other span records it.
+            if ($event instanceof ExceptionEvent) {
+                SpanFailure::recordException($span, $e);
+            }
+
+            throw $e;
+        }
+
+        $step->end();
+    }
+
+    private static function parentContext(): ?ContextInterface
+    {
+        $parent = Context::getCurrent();
+        $span = Span::fromContext($parent);
+
+        return $span->getContext()->isValid() && !SampledOut::is($span) ? $parent : null;
     }
 
     /**
@@ -170,20 +233,14 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
      * there is no parent before this event runs. Its span is created afterwards, under the
      * request span, from the time the event started. Spans opened by its listeners (a database
      * query from the firewall, say) are therefore children of the request span, not of this one.
-     *
-     * @template T of KernelEvent
-     *
-     * @param T $event
-     *
-     * @return T
      */
-    private function dispatchRequest(KernelEvent $event): KernelEvent
+    private function dispatchRequest(KernelEvent $event): void
     {
         $start = Clock::getDefault()->now();
         $exception = null;
 
         try {
-            $this->callListeners($event, KernelEvents::REQUEST);
+            $this->dispatcher->dispatch($event, KernelEvents::REQUEST);
         } catch (\Throwable $e) {
             $exception = $e;
 
@@ -191,20 +248,20 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         } finally {
             $this->recordRequestSpan($event, $start, $exception);
         }
-
-        return $event;
     }
 
     private function recordRequestSpan(KernelEvent $event, int $start, ?\Throwable $exception): void
     {
-        $parent = Context::getCurrent();
-        $parentSpan = Span::fromContext($parent);
-        if (($this->onDemandOnly && !Capture::current()?->kernel) || !$parentSpan->getContext()->isValid() || SampledOut::is($parentSpan)) {
+        if ((!$this->traceEvents && !Capture::current()?->kernel) || null === ($parent = self::parentContext())) {
             return;
         }
 
         // A sub-request's span is started during the event, and a main one from PHP's own clock.
-        if ($parentSpan instanceof ReadableSpanInterface) {
+        // The SDK exposes its start time directly, avoiding a snapshot of the request attributes.
+        $parentSpan = Span::fromContext($parent);
+        if ($parentSpan instanceof SdkSpan) {
+            $start = max($start, $parentSpan->getStartEpochNanos());
+        } elseif ($parentSpan instanceof ReadableSpanInterface) {
             $start = max($start, $parentSpan->toSpanData()->getStartEpochNanos());
         }
 
@@ -223,27 +280,20 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
         $span->end();
     }
 
-    private function callListeners(object $event, string $eventName): void
-    {
-        $this->dispatcher->dispatch($event, $eventName);
-    }
-
     /**
      * Opens the controller span once its arguments are resolved: HttpKernel calls the
      * controller right after this event. The span stays active while it runs, so the queries
      * and calls it makes are its children.
      */
-    private function startController(ControllerArgumentsEvent $event): void
+    private function startController(ControllerArgumentsEvent $event, ContextInterface $parent): void
     {
         $callableName = CallableName::full($event->getController());
-        $parent = Context::getCurrent();
-
         $span = $this->getTracer()->spanBuilder(ClassName::short($callableName))
             ->setParent($parent)
             ->setAttribute(CodeAttributes::CODE_FUNCTION_NAME, $callableName)
             ->startSpan();
 
-        $this->controllers[$event->getRequest()] = OpenSpan::activate($this, $span);
+        $this->controllers[$event->getRequest()] = OpenSpan::activate($this, $span, parent: $parent);
     }
 
     private function endController(KernelEvent $event): void
@@ -300,18 +350,24 @@ final class TraceableEventDispatcher implements EventDispatcherInterface, ResetI
 
     public function __destruct()
     {
+        $this->drain();
+    }
+
+    private function drain(): void
+    {
+        foreach ($this->failures as [$request]) {
+            $this->settleFailures($request, null);
+        }
         OpenSpan::drain($this);
     }
 
     public function reset(): void
     {
         $this->resetTracer();
-
-        foreach ($this->failures as [$request]) {
-            $this->settleFailures($request, null);
+        $this->drain();
+        if (0 !== \count($this->controllers)) {
+            $this->controllers = new \WeakMap();
         }
-        OpenSpan::drain($this);
-        $this->controllers = new \WeakMap();
 
         // Decoration moves the inner service's kernel.reset tag to this service, which then answers for both.
         if ($this->dispatcher instanceof ResetInterface) {

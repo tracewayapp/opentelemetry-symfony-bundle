@@ -23,7 +23,7 @@ final class TraceableStatementDbal3 extends AbstractStatementMiddleware
      */
     public function execute($params = null): Result
     {
-        if (!$this->tracer->shouldTrace()) {
+        if (!$this->tracer->shouldTrace('execute')) {
             return parent::execute($params);
         }
 

@@ -10,6 +10,7 @@ use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\EventDispatcher\DependencyInjection\CompileListenersPass;
 use Symfony\Component\HttpKernel\Bundle\Bundle;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\AiInstrumentationPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\CacheTracingPass;
@@ -17,6 +18,7 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\GuzzleClientTracin
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientMetricsPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\HttpClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\InstrumentationReportPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\KernelTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\LockTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
@@ -88,6 +90,9 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new GuzzleClientTracingPass());
         $container->addCompilerPass(new HttpClientMetricsPass());
         $container->addCompilerPass(new CacheTracingPass());
+        if (class_exists(CompileListenersPass::class)) {
+            $container->addCompilerPass(new KernelTracingPass());
+        }
         $container->addCompilerPass(new LockTracingPass());
         $container->addCompilerPass(new RateLimiterTracingPass());
         $container->addCompilerPass(new RedisTracingPass());

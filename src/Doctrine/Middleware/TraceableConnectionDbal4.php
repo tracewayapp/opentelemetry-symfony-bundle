@@ -21,7 +21,7 @@ final class TraceableConnectionDbal4 extends AbstractConnectionMiddleware
     public function prepare(string $sql): Statement
     {
         return new TraceableStatementDbal4(
-            $this->tracer->onlyFailure($sql, fn (): Statement => parent::prepare($this->tracer->withContext($sql))),
+            $this->tracer->onlyFailure('prepare', $sql, fn (string $statement): Statement => parent::prepare($statement)),
             $this->tracer,
             $sql,
         );
@@ -29,7 +29,7 @@ final class TraceableConnectionDbal4 extends AbstractConnectionMiddleware
 
     public function query(string $sql): Result
     {
-        if (!$this->tracer->shouldTrace()) {
+        if (!$this->tracer->shouldTrace('query')) {
             return parent::query($sql);
         }
 
@@ -38,7 +38,7 @@ final class TraceableConnectionDbal4 extends AbstractConnectionMiddleware
 
     public function exec(string $sql): int
     {
-        if (!$this->tracer->shouldTrace()) {
+        if (!$this->tracer->shouldTrace('exec')) {
             return (int) parent::exec($sql);
         }
 

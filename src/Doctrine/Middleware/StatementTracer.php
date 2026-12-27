@@ -13,6 +13,7 @@ use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
+use Traceway\OpenTelemetryBundle\Instrumentation\SwitchDecision;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 
 /**
@@ -57,7 +58,7 @@ final class StatementTracer
      */
     public function transaction(string $command, \Closure $op): mixed
     {
-        return $this->shouldTrace() ? $this->trace($command, $op) : $op();
+        return $this->shouldTrace($command) ? $this->trace($command, $op) : $op();
     }
 
     /**
@@ -65,29 +66,38 @@ final class StatementTracer
      *
      * @template T
      *
-     * @param \Closure(): T $op
+     * @param 'connect'|'prepare' $operation
+     * @param \Closure(string): T $op
      *
      * @return T
      */
-    public function onlyFailure(string $sql, \Closure $op): mixed
+    public function onlyFailure(string $operation, string $sql, \Closure $op): mixed
     {
-        $start = Clock::getDefault()->now();
+        // Without a switch or SQL comments, defer the decision until an error occurs.
+        $propagate = 'prepare' === $operation && $this->options->propagateContext;
+        $trace = $propagate || null !== $this->options->switch ? $this->shouldTrace($operation) : null;
+        if (false === $trace) {
+            return $op($sql);
+        }
+
+        $clock = Clock::getDefault();
+        $start = $clock->now();
 
         try {
-            return $op();
+            return $op($propagate ? SqlComment::append($sql) : $sql);
         } catch (\Throwable $e) {
-            if ($this->shouldTrace()) {
-                $this->record($sql, $start, Clock::getDefault()->now(), $e, null);
+            if ($trace ?? $this->shouldTrace($operation)) {
+                $this->record($sql, $start, $clock->now(), $e, null);
             }
 
             throw $e;
         }
     }
 
-    /** The statement as it is sent: with the trace context in a comment, when that is wanted. */
+    /** Called only after shouldTrace() has approved the operation. */
     public function withContext(string $sql): string
     {
-        return $this->options->propagateContext && $this->shouldTrace() ? SqlComment::append($sql) : $sql;
+        return $this->options->propagateContext ? SqlComment::append($sql) : $sql;
     }
 
     /**
@@ -158,7 +168,7 @@ final class StatementTracer
     }
 
     /** Check before allocating a closure for a query or prepared statement. */
-    public function shouldTrace(): bool
+    public function shouldTrace(string $operation = 'query'): bool
     {
         if (FiberContext::isUnbound()) {
             return false;
@@ -169,6 +179,7 @@ final class StatementTracer
 
         return !SampledOut::is($parent)
             && (!$this->options->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)))
+            && (null === $this->options->switch || SwitchDecision::allows($this->options->switch, 'doctrine', strtolower($operation)))
             && $this->isEnabled();
     }
 }

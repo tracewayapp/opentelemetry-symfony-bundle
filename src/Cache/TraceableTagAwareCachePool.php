@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Cache;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\TagAwareAdapterInterface;
 use Symfony\Contracts\Cache\TagAwareCacheInterface;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 
 /**
  * Extends {@see TraceableCachePool} for tag-aware cache pools,
@@ -25,18 +26,20 @@ class TraceableTagAwareCachePool extends TraceableCachePool implements TagAwareC
         bool $psr6 = false,
         bool $redactKeys = false,
         bool $missesAreSpans = false,
+        bool $active = true,
+        ?InstrumentationSwitchInterface $switch = null,
     ) {
         if (!$pool instanceof TagAwareCacheInterface) {
             throw new \LogicException(\sprintf('Pool "%s" does not implement TagAwareCacheInterface.', $poolName));
         }
 
-        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs, $psr6, $redactKeys, $missesAreSpans);
+        parent::__construct($pool, $tracerName, $poolName, $onlyWithParent, $minDurationMs, $psr6, $redactKeys, $missesAreSpans, $active, $switch);
         $this->tagAwarePool = $pool;
     }
 
     public function invalidateTags(array $tags): bool
     {
-        if (!$this->isEnabled()) {
+        if (null === $this->operationContext('invalidate_tags')) {
             return $this->tagAwarePool->invalidateTags($tags);
         }
 

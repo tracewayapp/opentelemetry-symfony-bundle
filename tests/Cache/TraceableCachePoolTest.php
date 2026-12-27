@@ -20,6 +20,7 @@ use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Cache\TraceableCachePool;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
@@ -36,6 +37,48 @@ final class TraceableCachePoolTest extends TestCase
     protected function tearDown(): void
     {
         $this->tearDownOTel();
+    }
+
+    public function testInactivePoolDelegatesWithoutConsultingTheSwitch(): void
+    {
+        $switch = $this->createMock(InstrumentationSwitchInterface::class);
+        $switch->expects(self::never())->method('isActive');
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'app', psr6: true, active: false, switch: $switch);
+
+        self::assertSame(42, $pool->get('private', static fn (): int => 42));
+        self::assertTrue($pool->getItem('private')->isHit());
+        self::assertTrue($pool->delete('private'));
+        self::assertTrue($pool->clear());
+        self::assertSame([], $this->exporter->getSpans());
+    }
+
+    public function testSwitchDoesNotCountSkippedOperationsOrTraceItsOwnCacheReads(): void
+    {
+        $calls = [];
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturnCallback(static function (string $integration, string $operation) use (&$calls, &$pool): bool {
+            $calls[] = $integration.'.'.$operation;
+
+            return 'get' === $operation && 1 === \count($calls) && $pool->get('flag', static fn (): bool => true);
+        });
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'app', psr6: true, switch: $switch);
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('request')->startSpan();
+        $open = OpenSpan::activate($this, $span, MainSpan::contextFor($span));
+        try {
+            self::assertSame(42, $pool->get('private', static fn (): int => 42));
+            self::assertSame(42, $pool->get('private', static fn (): int => 0));
+            self::assertTrue($pool->hasItem('private'));
+            self::assertTrue($pool->delete('private'));
+        } finally {
+            $open->end();
+        }
+
+        self::assertSame(['cache.get', 'cache.get', 'cache.has_item', 'cache.delete'], $calls);
+        $spans = $this->exporter->getSpans();
+        self::assertCount(2, $spans);
+        self::assertSame('private', $spans[0]->getAttributes()->get('cache.key'));
+        self::assertSame(1, $spans[1]->getAttributes()->get('traceway.cache.misses'));
+        self::assertSame(0, $spans[1]->getAttributes()->get('traceway.cache.hits'));
     }
 
     public function testPsr6OperationsAreOptionalAndRedactKeys(): void

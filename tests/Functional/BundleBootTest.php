@@ -13,6 +13,8 @@ use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -79,6 +81,8 @@ final class BundleBootTest extends TestCase
         self::assertInstanceOf(OpenTelemetryMiddleware::class, $container->get(OpenTelemetryMiddleware::class));
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testExportedLogsHaveTheirPlaceholdersFilledIn(): void
     {
         $exporter = new InMemoryExporter();
@@ -642,6 +646,8 @@ final class BundleBootTest extends TestCase
         );
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testOwnSpanProcessorsAndSamplerAreUsed(): void
     {
         $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';
@@ -660,6 +666,8 @@ final class BundleBootTest extends TestCase
         }
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testPolicyServicesAreResolvedByTheCompiledContainer(): void
     {
         $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';

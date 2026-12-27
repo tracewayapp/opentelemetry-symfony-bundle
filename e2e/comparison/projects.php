@@ -6,7 +6,7 @@ declare(strict_types=1);
 $variants = [
     'baseline' => [],
     'traceway' => ['traceway/opentelemetry-symfony' => 'dev-local'],
-    'worldia' => ['worldia/instrumentation-bundle' => '3.15.*'],
+    'worldia' => ['worldia/instrumentation-bundle' => '3.15.0'],
 ];
 if (extension_loaded('opentelemetry')) {
     $variants['official'] = ['open-telemetry/opentelemetry-auto-symfony' => '1.7.*'];

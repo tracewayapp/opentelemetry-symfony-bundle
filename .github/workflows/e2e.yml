@@ -68,6 +68,7 @@ jobs:
       - name: Check all telemetry with Weaver
         env:
           OTEL_SEMCONV_EXCEPTION_SIGNAL_OPT_IN: ${{ matrix.signal }}
+          TRACEWAY_KERNEL_MODE: ${{ matrix.signal == 'logs' && 'controller' || 'full' }}
         run: bash e2e/conformance/run.sh
 
   worker:
@@ -85,6 +86,24 @@ jobs:
       - run: bash e2e/worker/run.sh
         env:
           PROTOCOL: ${{ matrix.protocol }}
+
+  comparison:
+    name: Compare HTTP and cache tracing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify span coverage and measure identical Symfony workloads
+        env:
+          WITH_AUTO: '0'
+          FORMAT: json
+          SCENARIO: suite
+          REQUESTS: '2000'
+          ROUNDS: '6'
+        run: |
+          bash e2e/comparison/run.sh | tee "$RUNNER_TEMP/comparison.json"
+          python3 e2e/comparison/summary.py "$RUNNER_TEMP/comparison.json" >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
   compatibility:
     name: Upgrade and performance against 4.2.1
@@ -104,6 +123,13 @@ jobs:
           mkdir "$RUNNER_TEMP/stable"
           git archive v4.2.1 src | tar -x -C "$RUNNER_TEMP/stable"
           python3 e2e/performance/check.py "$RUNNER_TEMP/stable"
+
+      - name: Compare sanitized DBAL queries and cache thresholds with 4.4.0
+        run: |
+          mkdir "$RUNNER_TEMP/released"
+          git archive v4.4.0 src | tar -x -C "$RUNNER_TEMP/released"
+          python3 e2e/performance/check.py "$RUNNER_TEMP/released" --dbal --max-regression 15
+          python3 e2e/performance/check.py "$RUNNER_TEMP/released" --cache
 
       - name: Check performance against the pull request base
         if: github.event_name == 'pull_request'

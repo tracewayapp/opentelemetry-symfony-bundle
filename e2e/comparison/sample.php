@@ -9,7 +9,9 @@ use OpenTelemetry\API\Trace\Propagation\TraceContextPropagator;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\TracerProviderInterface;
+use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
+use OpenTelemetry\SDK\Trace\Sampler\AlwaysOffSampler;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter;
 use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
@@ -19,6 +21,15 @@ use Traceway\Comparison\ComparisonKernel;
 
 $mode = $argv[1];
 $requests = (int) $argv[2];
+$scenario = $argv[3];
+$off = 'unsampled' === $scenario;
+$expected = match (true) {
+    'baseline' === $mode, $off => 0,
+    'cache' === $scenario => 22,
+    'cache-filtered' === $scenario => 3,
+    'controller' === $scenario, 'worldia' === $mode => 2,
+    default => 1,
+};
 $package = match ($mode) {
     'baseline' => null,
     'traceway' => 'traceway/opentelemetry-symfony',
@@ -29,12 +40,12 @@ require __DIR__.'/projects/'.$mode.'/vendor/autoload.php';
 require __DIR__.'/kernel.php';
 
 $exporter = new InMemoryExporter();
-$provider = new TracerProvider(new SimpleSpanProcessor($exporter), new AlwaysOnSampler(), ResourceInfoFactory::emptyResource());
+$provider = new TracerProvider(new SimpleSpanProcessor($exporter), $off ? new AlwaysOffSampler() : new AlwaysOnSampler(), ResourceInfoFactory::emptyResource());
 Globals::registerInitializer(static fn (Configurator $config) => $config
     ->withTracerProvider($provider)
     ->withPropagator(TraceContextPropagator::getInstance()));
 
-$kernel = new ComparisonKernel($mode);
+$kernel = new ComparisonKernel($mode, $scenario);
 $kernel->boot();
 if ('worldia' === $mode && $provider !== $kernel->getContainer()->get(TracerProviderInterface::class)) {
     throw new RuntimeException('Worldia did not use the shared in-memory provider.');
@@ -59,19 +70,54 @@ for ($i = -$warmup; $i < $requests; ++$i) {
     if (200 !== $response->getStatusCode() || 'item 42' !== $response->getContent()) {
         throw new RuntimeException("Unexpected HTTP response from $mode.");
     }
-    if (Span::getCurrent()->getContext()->isValid()) {
+    if (null !== Context::storage()->scope() || Span::getCurrent()->getContext()->isValid()) {
         throw new RuntimeException("A span remained active after $mode terminated the request.");
     }
     $names = [];
-    $servers = 0;
-    foreach ($storage->exchangeArray([]) as $span) {
+    $server = null;
+    $spans = $storage->exchangeArray([]);
+    foreach ($spans as $span) {
         $names[] = $span->getName();
         if (SpanKind::KIND_SERVER === $span->getKind()) {
-            ++$servers;
+            if (null !== $server) {
+                throw new RuntimeException("Multiple SERVER spans for $mode.");
+            }
+            $server = $span;
         }
     }
-    if ('baseline' === $mode ? [] !== $names : 1 !== $servers) {
-        throw new RuntimeException("Unexpected SERVER span count for $mode ($servers).");
+    if ($expected !== count($spans) || ($expected > 0 && null === $server)) {
+        throw new RuntimeException("Unexpected $scenario spans for $mode: ".implode(', ', $names));
+    }
+    if ($expected >= 2) {
+        $controller = null;
+        $controllerName = 'traceway' === $mode ? 'ItemController::__invoke' : 'sf.controller.main';
+        foreach ($spans as $span) {
+            if ($server->getSpanId() === $span->getParentSpanId()) {
+                if (null !== $controller || $controllerName !== $span->getName()) {
+                    throw new RuntimeException("Unexpected child of the $mode server span.");
+                }
+                $controller = $span;
+            }
+            if ($server->getTraceId() !== $span->getTraceId()) {
+                throw new RuntimeException("Unrelated spans for $mode.");
+            }
+        }
+        if (null === $controller) {
+            throw new RuntimeException("Expected a single controller directly under the $mode server span.");
+        }
+        if (str_starts_with($scenario, 'cache')) {
+            $cacheName = 'traceway' === $mode ? 'cache.get' : 'get cache.app';
+            foreach ($spans as $span) {
+                if ($span !== $controller && $span !== $server && ($controller->getSpanId() !== $span->getParentSpanId() || $cacheName !== $span->getName())) {
+                    throw new RuntimeException("Unexpected cache span or parent for $mode.");
+                }
+            }
+            $prefix = 'traceway' === $mode ? 'traceway.cache.' : 'cache.';
+            $attributes = $server->getAttributes();
+            if (19 !== $attributes->get($prefix.'hits') || 1 !== $attributes->get($prefix.'misses')) {
+                throw new RuntimeException("Expected 19 cache hits and one miss for $mode.");
+            }
+        }
     }
     sort($names);
     if (-1 === $i) {
@@ -83,7 +129,7 @@ for ($i = -$warmup; $i < $requests; ++$i) {
         $duration += $elapsed;
         $spanCount += count($names);
     }
-    unset($span, $request, $response, $names);
+    unset($span, $server, $controller, $attributes, $spans, $request, $response, $names);
 }
 gc_collect_cycles();
 $retained = memory_get_usage() - $heap;
@@ -99,6 +145,7 @@ echo json_encode([
         'api' => InstalledVersions::getPrettyVersion('open-telemetry/api'),
         'sdk' => InstalledVersions::getPrettyVersion('open-telemetry/sdk'),
         'opentelemetry' => phpversion('opentelemetry') ?: null,
+        'ctype' => extension_loaded('ctype'),
         'opcache_cli' => (bool) ini_get('opcache.enable_cli'),
     ],
     'warmup' => $warmup,

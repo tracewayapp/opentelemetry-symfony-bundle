@@ -1,0 +1,491 @@
+[
+{
+    "scenario": "request",
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": null,
+        "ctype": true,
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 6,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 21.83,
+            "samples_us_per_request": [
+                28.02,
+                21.72,
+                21.58,
+                23.32,
+                21.42,
+                21.94
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 52.62,
+            "samples_us_per_request": [
+                54.08,
+                51.96,
+                53.96,
+                53.28,
+                50.99,
+                50.58
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 30000,
+            "spans_per_request": [
+                "GET \/items\/{id}"
+            ]
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 58.86,
+            "samples_us_per_request": [
+                64.77,
+                65.02,
+                58.77,
+                58.77,
+                58.94,
+                58.65
+            ],
+            "retained_bytes_deltas": [
+                40,
+                40,
+                40,
+                40,
+                40,
+                40
+            ],
+            "measured_spans": 60000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "sf.controller.main"
+            ]
+        }
+    }
+}
+,
+{
+    "scenario": "unsampled",
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": null,
+        "ctype": true,
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 6,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 22.79,
+            "samples_us_per_request": [
+                25.08,
+                22.52,
+                23.05,
+                21.47,
+                21.05,
+                24.04
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 44.55,
+            "samples_us_per_request": [
+                46.85,
+                45.19,
+                43.39,
+                43.92,
+                43.7,
+                49.71
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 50.82,
+            "samples_us_per_request": [
+                52.76,
+                55.96,
+                56.74,
+                48.88,
+                48.41,
+                47.42
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        }
+    }
+}
+,
+{
+    "scenario": "controller",
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": null,
+        "ctype": true,
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 6,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 21.46,
+            "samples_us_per_request": [
+                29.16,
+                21.01,
+                21.65,
+                21.43,
+                21.38,
+                21.48
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 64.21,
+            "samples_us_per_request": [
+                70.16,
+                64.65,
+                63.85,
+                63.5,
+                64.58,
+                63.84
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 60000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "ItemController::__invoke"
+            ]
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 63.39,
+            "samples_us_per_request": [
+                63.07,
+                65.81,
+                65.06,
+                63.7,
+                59.36,
+                60.57
+            ],
+            "retained_bytes_deltas": [
+                40,
+                40,
+                40,
+                40,
+                40,
+                40
+            ],
+            "measured_spans": 60000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "sf.controller.main"
+            ]
+        }
+    }
+}
+,
+{
+    "scenario": "cache",
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": null,
+        "ctype": true,
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 6,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 30.32,
+            "samples_us_per_request": [
+                36.81,
+                30.68,
+                29.54,
+                30.15,
+                29.72,
+                30.5
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 231.66,
+            "samples_us_per_request": [
+                246.74,
+                232.62,
+                242.95,
+                230.7,
+                224.05,
+                225.02
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 660000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "ItemController::__invoke",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get",
+                "cache.get"
+            ]
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 224.2,
+            "samples_us_per_request": [
+                226.26,
+                222.14,
+                216.75,
+                231.74,
+                216.5,
+                240.96
+            ],
+            "retained_bytes_deltas": [
+                40,
+                40,
+                40,
+                40,
+                40,
+                40
+            ],
+            "measured_spans": 660000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "get cache.app",
+                "sf.controller.main"
+            ]
+        }
+    }
+}
+,
+{
+    "scenario": "cache-filtered",
+    "runtime": {
+        "php": "8.5.13",
+        "symfony": "8.2.2",
+        "framework_bundle": "v8.2.2",
+        "api": "1.14.0",
+        "sdk": "1.21.0",
+        "opentelemetry": null,
+        "ctype": true,
+        "opcache_cli": true
+    },
+    "requests_per_round": 5000,
+    "warmup_per_round": 100,
+    "rounds": 6,
+    "results": {
+        "baseline": {
+            "version": null,
+            "median_us_per_request": 31.25,
+            "samples_us_per_request": [
+                36.42,
+                29.82,
+                32.4,
+                35.19,
+                30.1,
+                29.63
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 0,
+            "spans_per_request": []
+        },
+        "traceway": {
+            "version": "dev-local",
+            "median_us_per_request": 102.64,
+            "samples_us_per_request": [
+                115.71,
+                100.4,
+                112.83,
+                104.88,
+                99,
+                98.12
+            ],
+            "retained_bytes_deltas": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ],
+            "measured_spans": 90000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "ItemController::__invoke",
+                "cache.get"
+            ]
+        },
+        "worldia": {
+            "version": "3.15.0",
+            "median_us_per_request": 102.25,
+            "samples_us_per_request": [
+                109.34,
+                108.45,
+                102.24,
+                102.26,
+                101.47,
+                101.12
+            ],
+            "retained_bytes_deltas": [
+                40,
+                40,
+                40,
+                40,
+                40,
+                40
+            ],
+            "measured_spans": 90000,
+            "spans_per_request": [
+                "GET \/items\/{id}",
+                "get cache.app",
+                "sf.controller.main"
+            ]
+        }
+    }
+}
+]

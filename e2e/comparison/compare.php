@@ -5,13 +5,19 @@ declare(strict_types=1);
 $requests = filter_var($argv[1] ?? '', \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 20000]]);
 $rounds = filter_var($argv[2] ?? '', \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 12]]);
 $format = $argv[3] ?? 'text';
+$scenario = $argv[4] ?? 'request';
+if (!in_array($scenario, ['request', 'unsampled', 'controller', 'cache', 'cache-filtered'], true)) {
+    fwrite(\STDERR, "Use SCENARIO=request, unsampled, controller, cache or cache-filtered.\n");
+    exit(2);
+}
+
 if (false === $requests || false === $rounds || !in_array($format, ['text', 'json'], true)) {
     fwrite(\STDERR, "Use REQUESTS=1..20000, ROUNDS=1..12 and FORMAT=text or json.\n");
     exit(2);
 }
 
 $modes = ['baseline', 'traceway', 'worldia'];
-if (extension_loaded('opentelemetry')) {
+if (extension_loaded('opentelemetry') && in_array($scenario, ['request', 'unsampled'], true)) {
     $modes[] = 'official';
 }
 $samples = [];
@@ -19,7 +25,7 @@ $runtime = null;
 for ($i = 0; $i < $rounds; ++$i) {
     foreach ($modes as $mode) {
         $process = proc_open(
-            [\PHP_BINARY, '-d', 'memory_limit=128M', '-d', 'opcache.enable_cli=1', __DIR__.'/sample.php', $mode, (string) $requests],
+            [\PHP_BINARY, '-d', 'memory_limit=128M', '-d', 'opcache.enable_cli=1', __DIR__.'/sample.php', $mode, (string) $requests, $scenario],
             [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => \STDERR],
             $pipes,
         );
@@ -64,6 +70,7 @@ foreach ($samples as $mode => $runs) {
 
 if ('json' === $format) {
     echo json_encode([
+        'scenario' => $scenario,
         'runtime' => $runtime,
         'requests_per_round' => $requests,
         'warmup_per_round' => $samples['baseline'][0]['warmup'],
@@ -73,7 +80,7 @@ if ('json' === $format) {
     exit(0);
 }
 
-printf("PHP %s, Symfony %s, SDK %s, ext-opentelemetry %s\n", $runtime['php'], $runtime['symfony'], $runtime['sdk'], $runtime['opentelemetry'] ?? 'absent');
+printf("Scenario %s, PHP %s, Symfony %s, SDK %s, ext-opentelemetry %s\n", $scenario, $runtime['php'], $runtime['symfony'], $runtime['sdk'], $runtime['opentelemetry'] ?? 'absent');
 printf("%d rounds of %d requests, 100 warm-up requests per round, local in-memory export\n\n", $rounds, $requests);
 printf("%-12s %-12s %13s %10s   %s\n", 'Project', 'Version', 'Median µs/req', 'Spans', 'Span names per request');
 foreach ($rows as $mode => $row) {

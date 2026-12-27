@@ -16,7 +16,7 @@ final class RequestProfile
 {
     private readonly \ExcimerProfiler $profiler;
     private readonly int $start;
-    private ?string $stacks = null;
+    private ?\ExcimerLog $log = null;
 
     /** @param Options $options */
     public function __construct(private readonly array $options)
@@ -30,7 +30,7 @@ final class RequestProfile
             $profile = $weak->get();
             if (null !== $profile) {
                 $profile->profiler->stop();
-                $profile->stacks = $log->formatCollapsed();
+                $profile->log = $log;
             }
         }, $options['max_samples']);
         $this->start = (int) (microtime(true) * 1e9);
@@ -60,7 +60,7 @@ final class RequestProfile
         $options = $this->options;
         $context = $span->getContext();
         $duration = max(1, (int) (microtime(true) * 1e9) - $this->start);
-        $body = Pprof::encode($this->stacks ?? $this->profiler->getLog()->formatCollapsed(), $options['clock'], $options['frequency'], $this->start, $duration, $context->getSpanId(), $context->getTraceId());
+        $body = Pprof::encode($this->samples(), $options['clock'], $options['frequency'], $this->start, $duration, $context->getSpanId(), $context->getTraceId());
         if ('' === $body) {
             return;
         }
@@ -83,6 +83,20 @@ final class RequestProfile
             $span->setAttribute('pyroscope.profile.id', $context->getSpanId());
         } else {
             Health::record('profile.upload.failure');
+        }
+    }
+
+    /**
+     * Excimer 1.2.6 retains strings inside formatCollapsed(). Read the native leaf-first frames instead.
+     *
+     * @return iterable<array{array<mixed>, int}>
+     */
+    private function samples(): iterable
+    {
+        foreach ($this->log ?? $this->profiler->getLog() as $entry) {
+            if (null !== $entry) {
+                yield [$entry->getTrace(), $entry->getEventCount()];
+            }
         }
     }
 }

@@ -66,6 +66,34 @@ final class RequestProfileTest extends TestCase
         self::assertNull($this->exporter->getSpans()[0]->getAttributes()->get('pyroscope.profile.id'));
     }
 
+    public function testRepeatedReadsOfNativeSamplesKeepMemoryBounded(): void
+    {
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('memory')->startSpan();
+        $profile = new RequestProfile(['max_samples' => 1000] + self::PROFILING);
+        $deadline = hrtime(true) + 20_000_000;
+        while (hrtime(true) < $deadline) {
+            usleep(2000);
+        }
+        try {
+            // Reuse one native log to isolate formatting from timer noise and network calls.
+            for ($i = 0; $i < 50; ++$i) {
+                self::$requests = [];
+                $profile->send($span);
+            }
+            self::assertCount(1, self::$requests);
+            gc_collect_cycles();
+            $before = memory_get_usage();
+            for ($i = 0; $i < 3000; ++$i) {
+                self::$requests = [];
+                $profile->send($span);
+            }
+            gc_collect_cycles();
+            self::assertLessThan(96 * 1024, memory_get_usage() - $before);
+        } finally {
+            $span->end();
+        }
+    }
+
     /** @return iterable<string, array{int|string|null, string|null}> */
     public static function responses(): iterable
     {

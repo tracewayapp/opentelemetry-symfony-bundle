@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Tests;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\CacheTracingPass;
@@ -19,6 +20,60 @@ final class OpenTelemetryBundleTest extends TestCase
     public function testInstrumentationScopeSchemaUrlIsThePinnedSemconvRelease(): void
     {
         self::assertSame('https://opentelemetry.io/schemas/1.46.0', OpenTelemetryBundle::SCHEMA_URL);
+    }
+
+    #[RunInSeparateProcess]
+    public function testOnlyTheDotenvRecipePlaceholderFallsBackToTheComposerRoot(): void
+    {
+        $key = Variables::OTEL_SERVICE_NAME;
+        putenv($key);
+        putenv(Variables::OTEL_RESOURCE_ATTRIBUTES);
+        unset($_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES], $_ENV[Variables::OTEL_RESOURCE_ATTRIBUTES]);
+        $_SERVER[$key] = $_ENV[$key] = '%project_name%';
+        $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV';
+
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer(new ContainerBuilder());
+        $bundle->boot();
+        self::assertSame('%project_name%', $_ENV[$key]);
+
+        $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV,OTEL_SERVICE_NAME';
+        $bundle->boot();
+        self::assertSame(OpenTelemetryBundle::PACKAGE_NAME, $_ENV[$key]);
+        self::assertSame($_ENV[$key], $_SERVER[$key]);
+        self::assertFalse(getenv($key));
+
+        $_SERVER[$key] = $_ENV[$key] = 'orders';
+        $bundle->boot();
+        self::assertSame('orders', $_ENV[$key]);
+
+        $_SERVER[$key] = $_ENV[$key] = '%project_name%';
+        $_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES] = 'service.version=1,service.name=orders';
+        $bundle->boot();
+        self::assertArrayNotHasKey($key, $_ENV);
+        self::assertArrayNotHasKey($key, $_SERVER);
+    }
+
+    #[RunInSeparateProcess]
+    public function testSdkResourceNameTakesPrecedenceOverTheRecipePlaceholder(): void
+    {
+        putenv(Variables::OTEL_SERVICE_NAME);
+        $_SERVER[Variables::OTEL_SERVICE_NAME] = $_ENV[Variables::OTEL_SERVICE_NAME] = '%project_name%';
+        $_SERVER['SYMFONY_DOTENV_VARS'] = 'OTEL_SERVICE_NAME';
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.sdk.config', [
+            'enabled' => true,
+            'autoload_enabled' => false,
+            'use_putenv' => false,
+            'resource_attributes' => ['service.name' => 'orders'],
+            'exporter_otlp_headers' => [],
+        ]);
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer($container);
+        $bundle->boot();
+
+        self::assertArrayNotHasKey(Variables::OTEL_SERVICE_NAME, $_ENV);
+        self::assertSame('orders', Configuration::getMap(Variables::OTEL_RESOURCE_ATTRIBUTES)['service.name']);
     }
 
     public function testGetPathReturnsPackageRoot(): void
@@ -529,6 +584,32 @@ final class OpenTelemetryBundleTest extends TestCase
             rawurldecode(Configuration::getMap(Variables::OTEL_EXPORTER_OTLP_HEADERS)['Authorization']),
             'the OTLP exporter rawurldecodes header values, so the round-trip must be lossless',
         );
+    }
+
+    public function testConfigurationIsMergedIntoAVariableOfTheProcessEnvironment(): void
+    {
+        if (\PHP_ZTS) {
+            self::markTestSkipped('A threaded runtime shares its environment between requests.');
+        }
+
+        putenv(Variables::OTEL_RESOURCE_ATTRIBUTES.'=k8s.pod.name=shop-1,service.version=2.0');
+        putenv(Variables::OTEL_EXPORTER_OTLP_HEADERS.'=x-tenant=acme');
+
+        $container = new ContainerBuilder();
+        $container->setParameter('open_telemetry.sdk.config', [
+            'enabled' => true,
+            'autoload_enabled' => false,
+            'use_putenv' => false,
+            'resource_attributes' => ['service.version' => '1.0'],
+            'exporter_otlp_headers' => ['Authorization' => 'api-key'],
+        ]);
+
+        $bundle = new OpenTelemetryBundle();
+        $bundle->setContainer($container);
+        $bundle->boot();
+
+        self::assertSame(['k8s.pod.name' => 'shop-1', 'service.version' => '1.0'], Configuration::getMap(Variables::OTEL_RESOURCE_ATTRIBUTES));
+        self::assertSame(['x-tenant' => 'acme', 'Authorization' => 'api-key'], Configuration::getMap(Variables::OTEL_EXPORTER_OTLP_HEADERS));
     }
 
     protected function tearDown(): void

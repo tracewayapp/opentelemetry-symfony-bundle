@@ -75,7 +75,9 @@ open_telemetry:
                 - reasoning
 ```
 
-Routes and commands use their exact Symfony names. With route exclusions
+You can match exact names or use `*` in [inclusion and exclusion
+patterns](diagnostics.md#capture-ai-content-for-selected-operations).
+Exclusions take precedence. With route exclusions
 configured, capture waits until the router has identified the route.
 Messenger exclusions accept message classes and interfaces on every bus.
 These rules also apply during authorized diagnostics and when Messenger
@@ -87,6 +89,13 @@ The six content groups are `system_instructions`, `input_messages`,
 Tool exclusions cover dedicated tool spans and calls in the conversation.
 A model can repeat an input in its answer. Exclude both message groups
 when needed. A byte limit controls size and cannot guarantee privacy.
+
+## Baggage
+
+Choose [allowed keys and destinations](diagnostics.md#propagation-and-privacy)
+before sharing baggage. Anyone who can send a request can provide these
+values. Keep credentials, personal information and authorization decisions
+out of baggage. Review redirects as well as the initial destination.
 
 ## Checking Your Configuration
 

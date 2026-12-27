@@ -12,8 +12,13 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Notifier\Notification\Notification;
+use Symfony\Component\Notifier\NotifierInterface;
+use Symfony\Component\Notifier\Recipient\Recipient;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Contracts\Cache\TagAwareCacheInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Traceway\OpenTelemetryBundle\BaggageInterface;
 use Traceway\OpenTelemetryBundle\TracingInterface;
 use Twig\Environment;
 
@@ -31,6 +36,9 @@ final class ShopController
         private readonly MailerInterface $mailer,
         private readonly LoggerInterface $logger,
         private readonly TracingInterface $tracing,
+        private readonly BaggageInterface $baggage,
+        private readonly NotifierInterface $notifier,
+        private readonly RateLimiterFactoryInterface $ordersLimiter,
     ) {
     }
 
@@ -42,12 +50,22 @@ final class ShopController
         $this->twig->render('page');
         $this->bus->dispatch(new Order());
 
-        return new Response($id, headers: ['Content-Type' => 'text/plain']);
+        $state = match ($this->baggage->all()) {
+            [] => 'empty',
+            ['experiment' => 'run-'.$id] => 'current',
+            default => 'unexpected',
+        };
+
+        return new Response($id, headers: ['Content-Type' => 'text/plain', 'X-Test-Baggage' => $state]);
     }
 
     public function checkout(): Response
     {
         $this->tracing->trace('checkout', static fn (): bool => true);
+        $limiter = $this->ordersLimiter->create('private-limiter-key');
+        $limiter->consume();
+        $limiter->consume();
+        $this->notifier->send(new Notification('private-notification', ['browser']), new Recipient('private-recipient@example.org'));
 
         $this->httpClient->request('GET', $this->upstream.'/ok?token=x')->getContent();
         $this->httpClient->request('POST', $this->upstream.'/missing', ['body' => 'abc'])->getStatusCode();

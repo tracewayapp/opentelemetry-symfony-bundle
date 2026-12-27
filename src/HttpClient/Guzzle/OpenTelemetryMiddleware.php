@@ -14,6 +14,8 @@ use OpenTelemetry\Context\ContextInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestMeter;
 use Traceway\OpenTelemetryBundle\HttpClient\Psr\RequestTracer;
 
@@ -52,8 +54,9 @@ final class OpenTelemetryMiddleware implements ResetInterface
         array $capturedRequestHeaders = [],
         array $capturedResponseHeaders = [],
         array $propagateTo = [],
+        ?Baggage $baggage = null,
     ) {
-        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo);
+        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo, $baggage);
     }
 
     /**
@@ -64,6 +67,9 @@ final class OpenTelemetryMiddleware implements ResetInterface
     public function __invoke(callable $handler): callable
     {
         $traced = function (RequestInterface $request, array $options) use ($handler): PromiseInterface {
+            if (FiberContext::isUnbound()) {
+                return $handler($request, $options);
+            }
             $traced = $this->tracer->shouldTrace($request);
             $metered = null !== $this->meter && $this->meter->shouldMeter($request);
             if (!$traced && !$metered) {
@@ -171,7 +177,7 @@ final class OpenTelemetryMiddleware implements ResetInterface
     private static function pinParentContext(callable $handler): \Closure
     {
         return static function (RequestInterface $request, array $options) use ($handler): PromiseInterface {
-            if (!($options[self::PARENT_OPTION] ?? null) instanceof ContextInterface) {
+            if (!FiberContext::isUnbound() && !($options[self::PARENT_OPTION] ?? null) instanceof ContextInterface) {
                 $options[self::PARENT_OPTION] = Context::getCurrent();
             }
 

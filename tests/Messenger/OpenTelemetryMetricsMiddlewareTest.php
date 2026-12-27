@@ -52,7 +52,8 @@ final class OpenTelemetryMetricsMiddlewareTest extends TestCase
         $attr = $points[0]->attributes->toArray();
         self::assertSame('symfony_messenger', $attr['messaging.system.name']);
         self::assertSame('process', $attr['messaging.operation.name']);
-        self::assertSame('process', $attr['messaging.operation.type']);
+        self::assertArrayNotHasKey('messaging.operation.type', $attr);
+        self::assertSame('process', (new \Traceway\OpenTelemetryBundle\Messenger\MessagingAttributes(legacy: true))->metricOperation('process')['messaging.operation.type']);
         self::assertSame('async', $attr['messaging.destination.name']);
         self::assertArrayNotHasKey('error.type', $attr);
 

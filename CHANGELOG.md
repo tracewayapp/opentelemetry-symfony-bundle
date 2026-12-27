@@ -5,10 +5,31 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
-### 4.4 development branch
+### Preparing for 4.4.0
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 
+- Close spans when a command is discarded, report failures before streamed
+  response headers are sent and [propagate Fiber context](DEPLOYMENT.md#code-that-runs-in-fibers).
+- Add [bounded baggage, AI inclusion filters and query diagnostics](docs/diagnostics.md).
+  Keep fixed-size fingerprints in the SQL summary cache.
+- Keep Doctrine span limits separate across concurrent requests. Count failed
+  connections and prepared statements against the same limit as queries.
+- Add opt-in [Redis, API Platform, Workflow and Security integrations](docs/integrations.md).
+  Distinguish Redis Cluster server errors from missing keys.
+- Preview receiver settings, inspect a sample trace, benchmark span overhead
+  and test all three OTLP/HTTP signals with the [CLI](docs/doctor.md).
+- Align messaging metric labels with the [semantic conventions](docs/metrics.md).
+  Use `messaging.operation.name` for dashboards that group operations.
+- Release a detached span's context immediately so PHP can reclaim it
+  before the next cycle collection. Reduce allocations on cache reads
+  and template renders. Rebuild the Twig cache to use the new visitor.
+- Add optional [RateLimiter and Notifier tracing](docs/integrations.md).
+  Both integrations are disabled by default.
+- Provide a [Grafana dashboard and Prometheus alerts](docs/monitoring.md)
+  for HTTP, Messenger and telemetry health.
+- Check native [OTLP/gRPC delivery](docs/grpc.md), HTTP CLI probe IDs
+  and worker memory under a sustained mix of sampling decisions.
 - Add a compile-time switch for automatic instrumentation, independent
   Doctrine connection filters and opt-in Symfony Lock acquisition spans.
 - Read propagation headers on demand. Skip work for dropped DBAL, cache
@@ -22,11 +43,15 @@ See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
   explicit OTLP/HTTP test export and a Collector recovery counter.
 - Add a PHP 8.6 CI job, a queued-message upgrade check, relative performance
   checks and a scheduled 100,000-request worker run.
+- Apply `sdk.resource_attributes` and `sdk.exporter_otlp_headers` when the
+  process environment already defines the variable. Threaded runtimes log
+  a warning and still need `sdk.use_putenv`.
+- Keep an invalid UTF-8 attribute key passed to `TracingInterface::trace()`
+  or returned by a span attribute provider from dropping the export batch.
+  Empty keys are skipped.
 
-### 4.3 release preparation
-
-The following changes are planned for 4.3.0. See the [4.3 upgrade guide][upgrade]
-for configuration examples, compatibility checks and worker test results.
+The [4.3 upgrade guide][upgrade] covers the earlier changes included
+in this release, including the defaults that affect existing applications.
 
 ### Upgrade Notes
 

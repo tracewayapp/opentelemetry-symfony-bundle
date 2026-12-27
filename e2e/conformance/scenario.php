@@ -9,7 +9,10 @@ use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Session\Session;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
+use Symfony\Component\Messenger\Stamp\RedeliveryStamp;
 use Symfony\Component\Messenger\Worker;
 use Traceway\OpenTelemetryBundle\Conformance\ConformanceKernel;
 use Traceway\OpenTelemetryBundle\Conformance\Order;
@@ -42,19 +45,24 @@ $container = $kernel->getContainer();
 
 foreach (['/checkout/7?sig=secret' => 200, '/fail' => 500, '/stream' => 200, '/missing' => 404] as $path => $expected) {
     $request = Request::create($path, server: ['REMOTE_ADDR' => '10.0.0.1', 'HTTP_X_TENANT' => 'acme', 'HTTP_USER_AGENT' => 'conformance']);
+    // Symfony's browser notification channel writes to the request's flash bag.
+    $request->setSession(new Session(new MockArraySessionStorage()));
     $request->server->set('REQUEST_TIME_FLOAT', microtime(true));
     $response = $kernel->handle($request);
     ob_start();
     $response->sendContent();
     ob_end_clean();
     $kernel->terminate($request, $response);
-    $expected === $response->getStatusCode() || exit(sprintf("%s answered %d instead of %d:\n%s\n", $path, $response->getStatusCode(), $expected, strip_tags((string) $response->getContent())));
+    if ($expected !== $response->getStatusCode()) {
+        throw new RuntimeException(sprintf('%s answered %d instead of %d.', $path, $response->getStatusCode(), $expected));
+    }
 }
 
 // Dispatched here, since the kernel empties in-memory transports between requests.
 $bus = $container->get('conformance.messenger.default_bus');
 $bus->dispatch(new Order());
-$bus->dispatch(new Order(isValid: false));
+$bus->dispatch(new Order(isValid: false), [new RedeliveryStamp(1)]);
+\Traceway\OpenTelemetryBundle\Instrumentation\Health::record('conformance.probe');
 $dispatcher = $container->get('conformance.event_dispatcher');
 $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(2));
 (new Worker(['async' => $container->get('conformance.messenger.transport.async')], $bus, $dispatcher))->run(['sleep' => 0, 'time_limit' => 5]);

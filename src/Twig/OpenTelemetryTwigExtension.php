@@ -4,35 +4,26 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Twig;
 
-use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\Context\Context;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Twig\Extension\AbstractExtension;
-use Twig\Profiler\NodeVisitor\ProfilerNodeVisitor;
 use Twig\Profiler\Profile;
 
 /**
- * Creates INTERNAL spans for Twig template rendering.
- *
- * Uses Twig's built-in {@see ProfilerNodeVisitor} to inject enter/leave
- * hooks around template bodies. Only templates (not blocks or macros)
- * produce spans, keeping the trace volume reasonable.
- *
- * Span matching uses spl_object_id() on the Profile instance, which is
- * guaranteed unique per enter/leave pair and avoids stack-based mismatch
- * edge cases.
- *
- * Implements ResetInterface to safely drain any orphaned spans between
- * requests in long-running processes (Swoole, RoadRunner).
+ * Creates one INTERNAL span per rendered template. Compiled templates keep
+ * the span in a local variable, so rendering does not need a profiler tree.
  */
 final class OpenTelemetryTwigExtension extends AbstractExtension implements ResetInterface
 {
     use TracerAwareTrait;
 
-    /** @var \WeakMap<Profile, OpenSpan> A template that throws never gets to leave(). */
-    private \WeakMap $spans;
+    /** @var \WeakMap<Profile, OpenSpan>|null Only used by older compiled templates. */
+    private ?\WeakMap $spans = null;
 
     /** @var string[] */
     private readonly array $excludedTemplates;
@@ -45,7 +36,6 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
         array $excludedTemplates = [],
     ) {
         $this->excludedTemplates = array_values($excludedTemplates);
-        $this->spans = new \WeakMap();
     }
 
     public function __destruct()
@@ -54,44 +44,57 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
     }
 
     /**
-     * @return list<ProfilerNodeVisitor>
+     * @return list<TemplateTracingVisitor>
      */
     public function getNodeVisitors(): array
     {
-        return [new ProfilerNodeVisitor(static::class)];
+        return [new TemplateTracingVisitor()];
     }
 
     public function reset(): void
     {
         OpenSpan::drain($this);
-        $this->spans = new \WeakMap();
+        $this->spans = null;
         $this->resetTracer();
     }
 
-    public function enter(Profile $profile): void
+    /** @internal Called by compiled Twig templates. */
+    public function startTemplate(string $template): ?OpenSpan
     {
-        if (!$profile->isTemplate() || SampledOut::isCurrent() || !$this->isEnabled() || $this->isExcluded($profile->getTemplate())) {
-            return;
+        if (([] !== $this->excludedTemplates && $this->isExcluded($template)) || FiberContext::isUnbound()) {
+            return null;
         }
 
-        $span = $this->getTracer()
-            ->spanBuilder('twig.render '.$profile->getTemplate())
-            ->setSpanKind(SpanKind::KIND_INTERNAL)
-            ->setAttribute('twig.template', $profile->getTemplate())
+        $parent = Context::getCurrent();
+        if (SampledOut::is(Span::fromContext($parent)) || !($tracer = $this->getTracer())->isEnabled()) {
+            return null;
+        }
+
+        $span = $tracer->spanBuilder('twig.render '.$template)
+            ->setParent($parent)
+            ->setAttribute('twig.template', $template)
             ->startSpan();
 
-        // Twig's profiler hooks are not exception-safe: a throwing template skips leave(), and the enclosing span closes it.
-        $this->spans[$profile] = OpenSpan::activate($this, $span, abandonedMessage: 'Template rendering did not complete');
+        return OpenSpan::activate($this, $span, abandonedMessage: 'Template rendering did not complete', parent: $parent);
+    }
+
+    /** Kept for templates compiled with the profiler visitor before an upgrade. */
+    public function enter(Profile $profile): void
+    {
+        if ($profile->isTemplate() && null !== ($open = $this->startTemplate($profile->getTemplate()))) {
+            $this->spans ??= new \WeakMap();
+            $this->spans[$profile] = $open;
+        }
     }
 
     public function leave(Profile $profile): void
     {
-        if (!$this->spans->offsetExists($profile)) {
+        if (!isset($this->spans[$profile])) {
             return;
         }
 
         $open = $this->spans[$profile];
-        $this->spans->offsetUnset($profile);
+        unset($this->spans[$profile]);
         $open->end();
     }
 

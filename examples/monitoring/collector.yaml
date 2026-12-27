@@ -1,0 +1,24 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  # PHP-FPM sends deltas. Prometheus needs cumulative counters and buckets.
+  delta_to_cumulative:
+    max_stale: 5m
+    max_streams: 50000
+
+exporters:
+  prometheus:
+    endpoint: 127.0.0.1:8889
+    translation_strategy: UnderscoreEscapingWithSuffixes
+    metric_expiration: 3m
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [delta_to_cumulative]
+      exporters: [prometheus]

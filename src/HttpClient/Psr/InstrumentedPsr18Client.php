@@ -9,6 +9,8 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
+use Traceway\OpenTelemetryBundle\FiberContext;
 
 /**
  * Decorates a PSR-18 client with a CLIENT span, http.client.* metrics and W3C
@@ -33,12 +35,16 @@ final class InstrumentedPsr18Client implements ClientInterface, ResetInterface
         array $capturedRequestHeaders = [],
         array $capturedResponseHeaders = [],
         array $propagateTo = [],
+        ?Baggage $baggage = null,
     ) {
-        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo);
+        $this->tracer = $tracer ?? new RequestTracer($tracerName, $excludedHosts, $capturedRequestHeaders, $capturedResponseHeaders, $propagateTo, $baggage);
     }
 
     public function sendRequest(RequestInterface $request): ResponseInterface
     {
+        if (FiberContext::isUnbound()) {
+            return $this->client->sendRequest($request);
+        }
         $traced = $this->tracer->shouldTrace($request);
         $metered = null !== $this->meter && $this->meter->shouldMeter($request);
         if (!$traced && !$metered) {

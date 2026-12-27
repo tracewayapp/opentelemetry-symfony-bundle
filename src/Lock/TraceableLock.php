@@ -10,6 +10,7 @@ use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Symfony\Component\Lock\SharedLockInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
@@ -37,6 +38,10 @@ final class TraceableLock implements SharedLockInterface
 
     private function acquireLock(bool $blocking, bool $read): bool
     {
+        if (FiberContext::isUnbound()) {
+            return $read ? $this->inner->acquireRead($blocking) : $this->inner->acquire($blocking);
+        }
+
         $context = Context::getCurrent();
         $parent = Span::fromContext($context);
         if (!$parent->getContext()->isValid() || SampledOut::is($parent) || LongRunningCommandSpan::isCurrent($context)) {

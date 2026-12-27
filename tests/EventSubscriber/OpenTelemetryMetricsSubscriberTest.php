@@ -126,6 +126,29 @@ final class OpenTelemetryMetricsSubscriberTest extends TestCase
         self::assertGreaterThanOrEqual(2.02, $point->sum, 'from REQUEST_TIME_FLOAT, like the request span, to the end of the stream');
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function testFailedStreamBeforeHeadersIsMeasuredEvenWithoutTerminate(): void
+    {
+        self::assertFalse(headers_sent());
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/export');
+        $response = new StreamedResponse(static fn () => throw new \RuntimeException('stream failed'));
+        $this->subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $this->subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
+
+        try {
+            $response->sendContent();
+            self::fail('Expected the original exception.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('stream failed', $e->getMessage());
+        }
+
+        $this->subscriber->reset();
+        $attributes = [...$this->collectMetrics()['http.server.request.duration']->data->dataPoints][0]->attributes;
+        self::assertSame(500, $attributes->get('http.response.status_code'));
+        self::assertSame(\RuntimeException::class, $attributes->get('error.type'));
+    }
+
     public function testResponseWithoutTerminateIsMeasuredOnReset(): void
     {
         $kernel = $this->createStub(HttpKernelInterface::class);

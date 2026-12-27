@@ -19,6 +19,7 @@ use OpenTelemetry\SemConv\Attributes\UrlAttributes;
 use OpenTelemetry\SemConv\Incubating\Attributes\HttpIncubatingAttributes;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
 use Traceway\OpenTelemetryBundle\HttpClient\HeadersPropagationSetter;
 use Traceway\OpenTelemetryBundle\HttpClient\HostExclusionTrait;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
@@ -52,6 +53,7 @@ final class RequestTracer
         private readonly array $capturedRequestHeaders = [],
         private readonly array $capturedResponseHeaders = [],
         private readonly array $propagateTo = [],
+        private readonly ?Baggage $baggage = null,
     ) {
         $this->excludedHosts = array_map('strtolower', array_values($excludedHosts));
     }
@@ -114,12 +116,15 @@ final class RequestTracer
         $span = $builder->setParent($parent)->startSpan();
         $context = $span->storeInContext($parent)->with(self::inFlightKey(), true);
 
+        if (null !== $this->baggage) {
+            $request = $request->withoutHeader('baggage');
+        }
         if (!self::isPropagatedTo($uri->getHost(), array_values($this->propagateTo))) {
             return [$span, $request, $context];
         }
 
         $headers = [];
-        Globals::propagator()->inject($headers, HeadersPropagationSetter::instance(), $context);
+        Globals::propagator()->inject($headers, HeadersPropagationSetter::instance(), $this->baggage?->filtered($context, [] !== $this->propagateTo) ?? $context);
         if (\is_array($headers)) {
             foreach ($headers as $name => $value) {
                 if (\is_string($name) && \is_string($value)) {

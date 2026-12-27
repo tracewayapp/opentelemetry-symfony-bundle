@@ -19,6 +19,7 @@ use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -36,6 +37,14 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
  */
 class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableInterface, ResetInterface
 {
+    // Subclasses may override traced(). Only skip its callbacks for the bundle's own decorators.
+    private const BUILTIN_POOLS = [
+        self::class,
+        TraceableTagAwareCachePool::class,
+        TraceableNamespacedCachePool::class,
+        TraceableNamespacedTagAwareCachePool::class,
+    ];
+
     private ?TracerInterface $tracer = null;
 
     protected CacheItemPoolInterface $pool;
@@ -72,6 +81,47 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
             return $callback($item, $save);
         };
+        if (\in_array(static::class, self::BUILTIN_POOLS, true)) {
+            // Most hits finish below the threshold. Build attributes only for a span we will emit.
+            if ($this->minDurationMs > 0 && !Capture::current()?->cache) {
+                $clock = Clock::getDefault();
+                $start = $clock->now();
+                try {
+                    $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                } catch (\Throwable $e) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key), $start, $clock->now(), $e);
+
+                    throw $e;
+                }
+
+                $end = $clock->now();
+                self::countHit($hit);
+                if ((!$hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $hit], $start, $end);
+                }
+
+                return $result;
+            }
+
+            $span = $this->getTracer()->spanBuilder('cache.get')
+                ->setAttribute('cache.pool', $this->poolName)
+                ->setAttribute('cache.key', $this->redactKeys ? 'REDACTED' : $key)
+                ->startSpan();
+            $open = OpenSpan::activate($this, $span);
+            try {
+                $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                self::countHit($hit);
+                $span->setAttribute('cache.hit', $hit);
+
+                return $result;
+            } catch (\Throwable $e) {
+                SpanFailure::record($span, $e);
+
+                throw $e;
+            } finally {
+                $open->end();
+            }
+        }
         $pool = $this->pool;
 
         return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
@@ -99,11 +149,16 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     /** @return array{'cache.hit': bool} */
     private static function hit(bool $hit): array
     {
+        self::countHit($hit);
+
+        return ['cache.hit' => $hit];
+    }
+
+    private static function countHit(bool $hit): void
+    {
         if (null !== $totals = MainSpanTotals::current()) {
             $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
         }
-
-        return ['cache.hit' => $hit];
     }
 
     /** @return array{'cache.key': string} */
@@ -243,7 +298,8 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             }
         }
 
-        $start = Clock::getDefault()->now();
+        $clock = Clock::getDefault();
+        $start = $clock->now();
         $failure = null;
 
         try {
@@ -256,25 +312,37 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
             throw $e;
         } finally {
-            $end = Clock::getDefault()->now();
+            $end = $clock->now();
             if (null !== $failure || ($this->missesAreSpans && false === ($attributes['cache.hit'] ?? null)) || $end - $start >= $this->minDurationMs * 1_000_000) {
-                $span = $this->getTracer()
-                    ->spanBuilder($spanName)
-                    ->setSpanKind(SpanKind::KIND_INTERNAL)
-                    ->setStartTimestamp($start)
-                    ->setAttribute('cache.pool', $this->poolName)
-                    ->setAttributes($attributes)
-                    ->startSpan();
-                if (null !== $failure) {
-                    SpanFailure::record($span, $failure);
-                }
-                $span->end($end);
+                $this->recordTimed($spanName, $attributes, $start, $end, $failure);
             }
         }
     }
 
+    /**
+     * @param non-empty-string               $spanName
+     * @param array<non-empty-string, mixed> $attributes
+     */
+    private function recordTimed(string $spanName, array $attributes, int $start, int $end, ?\Throwable $failure = null): void
+    {
+        $span = $this->getTracer()->spanBuilder($spanName)
+            ->setSpanKind(SpanKind::KIND_INTERNAL)
+            ->setStartTimestamp($start)
+            ->setAttribute('cache.pool', $this->poolName)
+            ->setAttributes($attributes)
+            ->startSpan();
+        if (null !== $failure) {
+            SpanFailure::record($span, $failure);
+        }
+        $span->end($end);
+    }
+
     protected function isEnabled(): bool
     {
+        if (FiberContext::isUnbound()) {
+            return false;
+        }
+
         $context = Context::getCurrent();
         $parent = Span::fromContext($context);
 

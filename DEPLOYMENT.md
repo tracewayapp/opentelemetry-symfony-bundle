@@ -15,6 +15,14 @@ $ composer install --no-dev --optimize-autoloader
 $ composer check-platform-reqs --no-dev
 ```
 
+See the [receiver and Kubernetes examples](docs/deployment-examples.md)
+for service-specific settings and secret injection. Set `OTEL_SERVICE_NAME`
+explicitly in each deployment. If an older Flex recipe put the literal
+`%project_name%` in Dotenv, the bundle gives a configured `service.name`
+priority and otherwise uses the named Composer root package when available.
+An existing process variable or a provider initialized before Symfony boots
+takes precedence.
+
 Set the following values in your deployment environment. This example uses
 a Collector on the same host as PHP. In a container, use the Collector's
 network address.
@@ -127,6 +135,34 @@ workers to finish their active messages and stop.
 $ APP_ENV=prod php bin/console messenger:stop-workers
 ```
 
+## Code That Runs in Fibers
+
+When you create a [Fiber][fibers], decide which trace should own its work.
+Wrap the callable while the parent span is active.
+
+```php
+use Traceway\OpenTelemetryBundle\FiberContext;
+
+$fiber = new \Fiber(FiberContext::wrap($work));
+$fiber->start();
+```
+
+The wrapper activates the captured context when work starts and detaches it
+when work returns or throws. The caller can suspend and resume the Fiber.
+Avoid storing the wrapped callable in a long-lived service because it holds
+the captured context.
+
+Without a context, the PHP SDK can warn or fall back to the main thread.
+Symfony debug mode can turn that warning into an exception. The bundle
+skips instrumentation such as Doctrine queries and manual spans in an
+unbound Fiber. Wrap the callable to keep the trace connected, including
+when other libraries read the SDK context.
+
+On a non-threaded PHP build with FFI, the SDK can also follow Fibers with
+`OTEL_PHP_FIBERS_ENABLED=true`. If `ffi.enable` is `preload`, preload
+`vendor/autoload.php` outside the CLI. On threaded builds such as
+FrankenPHP, use the wrapper.
+
 ## Verify the Deployment
 
 1. Run the container checks and [diagnostics][doctor] with the production
@@ -168,4 +204,5 @@ Review it before attaching it to a support request.
 [temporality]: docs/metrics.md#choosing-a-temporality
 [flush]: docs/metrics.md#when-measurements-are-exported
 [messenger]: https://symfony.com/doc/current/messenger.html#deploying-to-production
+[fibers]: https://www.php.net/manual/en/language.fibers.php
 [doctor]: docs/doctor.md

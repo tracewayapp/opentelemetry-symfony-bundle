@@ -31,6 +31,16 @@ final class MessagingAttributes
         return ['messaging.system.name' => $name] + ($this->legacy ? ['messaging.system' => $name] : []);
     }
 
+    /**
+     * @param 'process'|'send' $operation
+     *
+     * @return array<non-empty-string, string>
+     */
+    public function metricOperation(string $operation): array
+    {
+        return ['messaging.operation.name' => $operation] + ($this->legacy ? ['messaging.operation.type' => $operation] : []);
+    }
+
     public function receiver(Envelope $envelope): string
     {
         foreach (self::BRIDGES as $bridge => $system) {

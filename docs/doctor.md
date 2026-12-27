@@ -1,5 +1,23 @@
 # Troubleshooting with Traceway Doctor
 
+For a new application, preview a configuration first. The wizard asks
+for a destination, a service name and the signals you want to send.
+It prints installation instructions, environment variables and Symfony
+configuration. It never asks for credentials or writes files.
+
+```console
+$ php bin/console traceway:setup
+$ php bin/console traceway:setup --no-interaction --service=checkout-api --backend=collector --signals=all
+```
+
+Without interaction, the defaults are `app`, `collector` and `traces`.
+Use `--format=json` to skip questions and read `details.environment` and
+`details.configuration` separately. Review the output before merging it
+into your application. For hosted services, supply the endpoint and
+credentials separately. See [deployment and CI examples][deployment].
+
+## Diagnose Missing Traces
+
 If a request doesn't appear in your tracing backend, run the doctor command
 in the same environment as the application.
 
@@ -114,6 +132,40 @@ is disabled or its dependency is missing. A registration alone cannot
 confirm that your application calls that service or exports its spans.
 Neither debug command sends a probe.
 
+## Inspect a Trace Locally
+
+You can see how the tracing helper handles nested operations without
+setting up a receiver.
+
+```console
+$ php bin/console traceway:debug:trace
+$ php bin/console traceway:debug:trace --error --format=json
+```
+
+The command captures a sample request and its child span in memory using
+a separate SDK provider. Compare `details["child.parent_span_id"]` with
+`details["root.span_id"]`. They should match. With `--error`, the child
+throws a simulated exception and the parent handles it. The child reports
+an error while the parent keeps its default status. A successful simulation
+returns `0`, including when you request the error case.
+
+## Measure Local Span Overhead
+
+```console
+$ php bin/console traceway:benchmark --iterations=10000 --format=json
+```
+
+After 100 warm-up calls, the command times a counter increment with and
+without a sampled span around it. It accepts 1 to 100,000 iterations and
+defaults to 1,000. `overhead_ns_per_call` is the difference between the two
+averages. `retained_bytes_delta` compares PHP heap use after cycle collection
+before and after the traced loop.
+
+Run several samples with the same PHP settings. Small timing or memory
+differences can reflect normal runtime variation. The benchmark excludes
+application processors, exporters and network latency. Use a long-running
+worker test to investigate memory growth under real traffic.
+
 ## Send a Test Span
 
 Use this command when you want to check how the receiver handles an actual
@@ -125,16 +177,38 @@ $ php bin/console traceway:test-export --timeout=2 --format=json
 ```
 
 The second command sends one `traceway.test-export` span under the service
-name `traceway-test`. It uses the trace endpoint, headers and TLS settings
-from the OTLP environment. It uses a separate HTTP client, skips the
-application's sampler, span processors and outage cooldown, and follows
-no redirects. Its timeout defaults to one second and accepts positive
-values up to 30 seconds. The command makes one attempt.
+name `traceway-test`. Use `--signal` to check another receiver.
+
+| Option | What the command sends |
+| --- | --- |
+| `--signal=traces` (default) | One internal span |
+| `--signal=metrics` | One `traceway.test_export` gauge point with value 1 |
+| `--signal=logs` | One informational log with the body `Traceway export probe` |
+| `--signal=all` | All three records, with the log and gauge exemplar linked to the span |
+
+```console
+$ php bin/console traceway:test-export --signal=all --skip-network
+$ php bin/console traceway:test-export --signal=all --format=json
+```
+
+The command prepares all selected requests before sending the first one.
+It checks the exporter, protocol, endpoint and headers for each signal.
+If a selected exporter is disabled or unsupported, the command sends
+nothing. Once sending begins, each signal gets one attempt even if an
+earlier request fails. Check `details["metrics.status"]` and the corresponding
+entries for traces and logs. The combined probe reports the trace ID in
+`details["traces.trace_id"]`. A single trace probe keeps `details.trace_id`.
+
+The probe reads the OTLP endpoint, headers and TLS settings for each
+signal. It uses a separate HTTP client, bypasses sampling, application
+processors and outage cooldowns, and follows no redirects. The timeout
+defaults to one second **per request** and accepts positive values up to
+30 seconds. With `--signal=all`, allow for three sequential requests.
 
 Install `symfony/http-client` for the probe. The default `http/protobuf`
 protocol also needs the messages supplied by `open-telemetry/exporter-otlp`.
 You can use `http/json` too. The command declines to send when Traceway or
-the SDK is disabled, when the trace exporter is outside OTLP/HTTP, or when
+the SDK is disabled, when any selected exporter is outside OTLP/HTTP, or when
 `OTEL_CONFIG_FILE` supplies the destination.
 
 After an [OTLP acknowledgement][otlp] the command prints the trace ID.
@@ -143,12 +217,12 @@ a span and later drop it in a processor or fail to forward it. If you see
 a warning, check the Collector logs. The command keeps response text out
 of the report.
 
-The two debug commands and `traceway:test-export` accept `--format=text`
-and `--format=json`. Their JSON contains `version`, `exit_code`, `message`
-and `details`. Exit code `0` means success, including a dry run with
+The setup, debug, benchmark and test export commands all accept
+`--format=text` and `--format=json`. Their JSON contains `version`,
+`exit_code`, `message` and `details`. Exit code `0` means success, including a dry run with
 `details.skipped` set to `true`. An unsupported configuration, transport
-failure, invalid acknowledgement or rejected span returns `1`. Invalid
-format and timeout values return `2`.
+failure, invalid acknowledgement or rejected record returns `1`. An
+invalid option value returns `2`.
 
 ## CI Usage
 
@@ -169,11 +243,10 @@ fail a report.
 | `warning` | Warnings and errors |
 | `info` | Informational findings, warnings and errors |
 
-The bundle suppresses the doctor's console span with `--skip-network`,
-`--format=json` or `--production`. It also suppresses the console span for
-both debug commands and `traceway:test-export`. Use `--skip-network` to
-skip the probe itself. Other application listeners and exporters can still
-run.
+The bundle skips its own console span for all seven diagnostic commands,
+including the doctor's alias. Use `--skip-network` with `traceway:doctor`
+or `traceway:test-export` to skip the probe itself. Other application
+listeners and exporters can still run when Symfony boots or shuts down.
 
 The JSON document has three top-level fields.
 
@@ -295,6 +368,7 @@ Implement `ProductionCheckInterface` to run a check only with
 `--production` or an explicit `--only` selection.
 
 [fpm]: ../DEPLOYMENT.md#php-fpm
+[deployment]: deployment-examples.md
 [otlp]: https://opentelemetry.io/docs/specs/otlp/#otlphttp-response
 [env]: configuration.md#environment-variables
 [xray]: aws-xray.md

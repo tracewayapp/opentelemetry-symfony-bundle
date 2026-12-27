@@ -32,6 +32,7 @@ use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\Baggage;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
@@ -44,6 +45,7 @@ use Traceway\OpenTelemetryBundle\Util\HeaderBagGetter;
 use Traceway\OpenTelemetryBundle\Util\HttpMethodResolver;
 use Traceway\OpenTelemetryBundle\Util\ProtocolVersion;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
+use Traceway\OpenTelemetryBundle\Util\StreamFailure;
 use Traceway\OpenTelemetryBundle\Util\UrlSanitizer;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
@@ -84,6 +86,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         private readonly array $capturedRequestHeaders = [],
         private readonly array $capturedResponseHeaders = [],
         private readonly ?SpanCustomization $customization = null,
+        private readonly ?Baggage $baggage = null,
     ) {
         $this->excludedPaths = array_values($excludedPaths);
         $this->requestData = new \WeakMap();
@@ -140,7 +143,8 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         $parentContext = Context::getCurrent();
 
         if ($event->isMainRequest()) {
-            $parentContext = Globals::propagator()->extract($request->headers, new HeaderBagGetter());
+            $parentContext = $this->baggage?->extract($request->headers, $parentContext)
+                ?? Globals::propagator()->extract($request->headers, new HeaderBagGetter());
 
             $requestTime = $request->server->get('REQUEST_TIME_FLOAT');
             if (null !== $requestTime && is_numeric($requestTime)) {
@@ -201,7 +205,10 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         $throwable = $event->getThrowable();
-        if ($throwable !== $data['open']->recordedFailure && $this->shouldRecordException($throwable)) {
+        if ($throwable === $data['open']->recordedFailure?->get()) {
+            return;
+        }
+        if (self::shouldRecordException($throwable, $this->recordExceptionMinStatus)) {
             SpanFailure::recordException($data['open']->span, $throwable);
         }
 
@@ -243,16 +250,27 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         ['open' => $open, 'context' => $context] = $data;
-        $response->setCallback(static function () use ($callback, $open, $context): void {
+        $threshold = $this->errorStatusThreshold;
+        $minimum = $this->recordExceptionMinStatus;
+        $response->setCallback(static function () use ($callback, $open, $context, $threshold, $minimum): void {
             $open->endTimestamp = null;
             $open->resume($context);
 
             try {
                 $callback();
             } catch (\Throwable $e) {
-                SpanFailure::record($open->span, $e);
+                $status = StreamFailure::statusCode($e, headers_sent());
+                if (null !== $status) {
+                    $open->span->setAttribute(HttpAttributes::HTTP_RESPONSE_STATUS_CODE, $status);
+                }
+                if (self::shouldRecordException($e, $minimum)) {
+                    SpanFailure::recordException($open->span, $e);
+                }
+                if (null === $status || $status >= $threshold) {
+                    SpanFailure::mark($open->span, $e);
+                }
                 // Symfony's error handler reports it once more, through kernel.exception.
-                $open->recordedFailure = $e;
+                $open->recordedFailure = \WeakReference::create($e);
 
                 throw $e;
             } finally {
@@ -397,11 +415,11 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     }
 
     // Only filters the exception event; span status and error.type are decided later from the response.
-    private function shouldRecordException(\Throwable $throwable): bool
+    private static function shouldRecordException(\Throwable $throwable, int $minimum): bool
     {
-        return 0 === $this->recordExceptionMinStatus
+        return 0 === $minimum
             || !$throwable instanceof HttpExceptionInterface
-            || $throwable->getStatusCode() >= $this->recordExceptionMinStatus;
+            || $throwable->getStatusCode() >= $minimum;
     }
 
     private function isExcluded(Request $request): bool

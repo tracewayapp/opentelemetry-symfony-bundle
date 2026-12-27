@@ -1,0 +1,95 @@
+groups:
+  - name: traceway.symfony
+    rules:
+      - alert: SymfonyHttpServerErrors
+        expr: |
+          (
+            sum by (job) (rate(http_server_request_duration_seconds_count{otel_scope_name="opentelemetry-symfony",http_response_status_code=~"5.."}[5m]))
+            / sum by (job) (rate(http_server_request_duration_seconds_count{otel_scope_name="opentelemetry-symfony"}[5m]))
+          ) > 0.05
+          and on (job)
+          sum by (job) (increase(http_server_request_duration_seconds_count{otel_scope_name="opentelemetry-symfony"}[5m])) >= 100
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'More than 5% of requests to {{ $labels.job }} return 5xx'
+          description: 'Check failing routes and recent deployments. The threshold requires at least 100 requests in five minutes.'
+
+      - alert: SymfonyHttpServerSlow
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (
+            rate(http_server_request_duration_seconds_bucket{otel_scope_name="opentelemetry-symfony"}[5m])
+          )) > 1
+          and on (job)
+          sum by (job) (increase(http_server_request_duration_seconds_count{otel_scope_name="opentelemetry-symfony"}[5m])) >= 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'HTTP p95 exceeds one second on {{ $labels.job }}'
+          description: 'Compare the slowest routes with their request volume and inspect traces of slow requests.'
+
+      - alert: SymfonyMessengerQueueDelay
+        expr: |
+          histogram_quantile(0.95, sum by (job, messaging_destination_name, le) (
+            rate(traceway_messaging_queue_duration_seconds_bucket{otel_scope_name="opentelemetry-symfony"}[5m])
+          )) > 30
+          and on (job, messaging_destination_name)
+          sum by (job, messaging_destination_name) (
+            increase(traceway_messaging_queue_duration_seconds_count{otel_scope_name="opentelemetry-symfony"}[5m])
+          ) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Queue p95 exceeds 30 seconds on {{ $labels.job }} / {{ $labels.messaging_destination_name }}'
+          description: 'Check consumer capacity, scheduled delays and retry backoff. Queue time starts at the original dispatch.'
+
+      - alert: SymfonyMessengerFailures
+        expr: |
+          sum by (job, messaging_destination_name) (
+            increase(traceway_messaging_messages_failed_total{otel_scope_name="opentelemetry-symfony"}[5m])
+          ) >= 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Repeated handler failures on {{ $labels.job }} / {{ $labels.messaging_destination_name }}'
+          description: 'Check worker exceptions and retry rates. Each failed attempt counts separately.'
+
+      - alert: SymfonyMessengerDeadLetters
+        expr: |
+          sum by (job, messaging_destination_name) (
+            increase(traceway_messaging_messages_dead_lettered_total{otel_scope_name="opentelemetry-symfony"}[10m])
+          ) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'New dead letters from {{ $labels.job }} / {{ $labels.messaging_destination_name }}'
+          description: 'Inspect the failure transport and confirm the handler is safe to retry before replaying messages.'
+
+      - alert: SymfonyWorkerMemoryHigh
+        expr: |
+          max by (job, instance) (
+            traceway_messaging_worker_memory_bytes{otel_scope_name="opentelemetry-symfony"}
+          ) > 256 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Worker memory exceeds 256 MiB on {{ $labels.job }} / {{ $labels.instance }}'
+          description: 'Compare PHP memory with the worker limit and check whether it drops after processing large messages.'
+
+      - alert: SymfonyTelemetryExportFailures
+        expr: |
+          sum by (job) (
+            increase(traceway_instrumentation_events_total{otel_scope_name="opentelemetry-symfony",traceway_reason=~"export[.]failure|export[.]suppressed"}[5m])
+          ) >= 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Repeated telemetry export failures on {{ $labels.job }}'
+          description: 'Check Collector availability, credentials and exporter logs. Run the bundle diagnostics in the affected environment.'

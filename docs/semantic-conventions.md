@@ -78,8 +78,11 @@ recognized transports. The fallback values are `symfony_messenger`,
 | Console | Use the Symfony command name, such as `app:import`, on an `INTERNAL` span. | Distinguish commands that share the same PHP executable. |
 
 In a mixed-version deployment, `legacy_messaging_system: true` temporarily
-adds the deprecated `messaging.system` attribute. The default conformance
-check expects only the current key.
+adds the deprecated `messaging.system` attribute. It also restores the
+`messaging.operation.type` label on message counters and processing
+duration. Use `messaging.operation.name` in queries across all
+[messaging metrics](metrics.md#messenger). The client duration
+histogram retains both operation labels by default.
 
 ## Logs and Exceptions
 
@@ -129,7 +132,12 @@ convention.
 | `scheduler.*`, `messaging.message.class`, `messenger.retry_count` | Scheduled work, message types and retries |
 | `traceway.messaging.queue.duration` | Estimated seconds from dispatch to processing |
 | `traceway.lock.*` | Lock mode, blocking behavior and acquisition result |
+| `traceway.rate_limiter.*` | Token count and decision on [named limiters](integrations.md#rate-limiter) |
+| `traceway.notifier.recipient_count` | Number of recipients passed to [Notifier](integrations.md#notifier) |
 | `traceway.db.*`, `traceway.spans_dropped` | Query totals, diagnostic detail and limits |
+| `traceway.api_platform.*` | Resolved API operation and resource metadata |
+| `traceway.workflow.*` | Workflow and transition names on completed transitions |
+| `traceway.security.*` | Authentication and impersonation event names |
 | `traceway.distributed_trace_id` | Application-supplied distributed trace identifier |
 
 ## Known Limitations
@@ -161,7 +169,7 @@ names or values in the changelog.
 [weaver]: https://github.com/open-telemetry/weaver
 [checker]: ../e2e/conformance/check.php
 [genai]: https://github.com/open-telemetry/semantic-conventions-genai
-[results]: 4.3.md#verification
+[results]: 4.4.md#collector-and-semantic-conventions
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
 [metrics]: metrics.md#what-gets-measured
 [db-upgrade]: ../UPGRADE-4.0.md#database-span-attributes

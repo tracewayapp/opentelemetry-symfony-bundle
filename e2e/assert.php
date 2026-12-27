@@ -10,13 +10,25 @@ if (!is_file($file) || '' === trim((string) file_get_contents($file))) {
     exit(1);
 }
 
-/** @var list<array{name: string, kind: int|string, traceId: string, attributes: array<string, mixed>, resource: array<string, mixed>}> $spans */
+/** @var list<array{name: string, kind: int|string, traceId: string, spanId: string, attributes: array<string, mixed>, resource: array<string, mixed>}> $spans */
 $spans = [];
+$logs = $metrics = [];
 
 foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-    $doc = json_decode($line, true);
-    if (!is_array($doc)) {
-        continue;
+    $doc = json_decode($line, true, 64, \JSON_THROW_ON_ERROR);
+    foreach ($doc['resourceLogs'] ?? [] as $batch) {
+        foreach ($batch['scopeLogs'] as $scope) {
+            foreach ($scope['logRecords'] as $record) {
+                $logs[] = $record;
+            }
+        }
+    }
+    foreach ($doc['resourceMetrics'] ?? [] as $batch) {
+        foreach ($batch['scopeMetrics'] as $scope) {
+            foreach ($scope['metrics'] as $metric) {
+                $metrics[] = $metric;
+            }
+        }
     }
     foreach ($doc['resourceSpans'] ?? [] as $resourceSpan) {
         $resource = attrs($resourceSpan['resource']['attributes'] ?? []);
@@ -26,6 +38,7 @@ foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
                     'name' => $span['name'] ?? '',
                     'kind' => $span['kind'] ?? 0,
                     'traceId' => $span['traceId'] ?? '',
+                    'spanId' => $span['spanId'] ?? '',
                     'attributes' => attrs($span['attributes'] ?? []),
                     'resource' => $resource,
                 ];
@@ -85,6 +98,36 @@ fwrite(STDOUT, sprintf("Collector received %d span(s): %s\n", count($spans), imp
 
 $server = findSpan($spans, 'GET /hello/{name}');
 $check(null !== $server, 'SERVER span "GET /hello/{name}" arrived at the collector');
+
+if ($argc > 1) {
+    $expected = array_slice($argv, 1);
+    $probes = array_filter($spans, static fn (array $span): bool => 'traceway.test-export' === $span['name']);
+    $actual = array_column($probes, 'traceId');
+    sort($expected);
+    sort($actual);
+    $check(2 === count(array_unique($expected)) && $expected === $actual, 'JSON and Protobuf CLI exports match their reported trace IDs');
+    $check(2 === count($logs) && 2 === count($metrics), 'Only the two live CLI probes emitted logs and metrics');
+    $logIds = $metricIds = $spanIds = [];
+    foreach ($probes as $span) {
+        $spanIds[] = $span['traceId'].'/'.$span['spanId'];
+    }
+    foreach ($logs as $record) {
+        $check('Traceway export probe' === ($record['body']['stringValue'] ?? null), 'CLI probe log body arrived');
+        $logIds[] = ($record['traceId'] ?? '').'/'.($record['spanId'] ?? '');
+    }
+    foreach ($metrics as $metric) {
+        $points = $metric['gauge']['dataPoints'] ?? [];
+        $check('traceway.test_export' === $metric['name'] && 1 === count($points) && '1' === ($points[0]['asInt'] ?? null), 'CLI probe gauge arrived with one point');
+        $exemplar = $points[0]['exemplars'][0] ?? [];
+        $metricIds[] = ($exemplar['traceId'] ?? '').'/'.($exemplar['spanId'] ?? '');
+    }
+    sort($logIds);
+    sort($metricIds);
+    sort($spanIds);
+    $check($spanIds === $logIds && $spanIds === $metricIds, 'Probe logs and metric exemplars reference the matching trace and span IDs');
+    $extra = array_filter($spans, static fn (array $span): bool => 'traceway.test-export' !== $span['name'] && $span['traceId'] !== ($server['traceId'] ?? null));
+    $check([] === $extra, 'CLI probes emitted no extra command spans');
+}
 
 if (null !== $server) {
     $check(isServerKind($server['kind']), 'server span has SpanKind SERVER');

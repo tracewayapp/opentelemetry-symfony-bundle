@@ -71,11 +71,11 @@ final class ConsoleSubscriberTest extends TestCase
         $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, $output, Command::SUCCESS));
     }
 
-    public function testDoctorDoesNotExportItsOwnSpanInJsonOrOfflineMode(): void
+    public function testDoctorNeverExportsItsOwnSpan(): void
     {
         $command = new Command('traceway:doctor');
         $output = new NullOutput();
-        foreach ([['--format' => 'json'], ['--skip-network' => true], ['--production' => true]] as $options) {
+        foreach ([[], ['--format' => 'json'], ['--skip-network' => true], ['--production' => true]] as $options) {
             $input = new ArrayInput($options);
             $this->subscriber->onCommand(new ConsoleCommandEvent($command, $input, $output));
             $this->subscriber->onTerminate(new ConsoleTerminateEvent($command, $input, $output, Command::SUCCESS));
@@ -86,7 +86,7 @@ final class ConsoleSubscriberTest extends TestCase
 
     public function testDiagnosticCommandsDoNotProduceCommandSpans(): void
     {
-        foreach (['traceway:test-export', 'traceway:debug:instrumentation', 'traceway:debug:config'] as $name) {
+        foreach (['traceway:test-export', 'traceway:debug:instrumentation', 'traceway:debug:config', 'traceway:setup', 'traceway:benchmark', 'traceway:debug:trace'] as $name) {
             $command = new Command($name);
             $input = new ArrayInput([]);
             $output = new NullOutput();
@@ -364,6 +364,19 @@ final class ConsoleSubscriberTest extends TestCase
         $attributes = $this->exporter->getSpans()[0]->getAttributes()->toArray();
         self::assertSame(basename(\PHP_BINARY), $attributes['process.executable.name']);
         self::assertSame(getmypid(), $attributes['process.pid']);
+    }
+
+    public function testDiscardedCommandClosesItsScopeWithoutTerminate(): void
+    {
+        $command = new Command('app:aborted');
+        $reference = \WeakReference::create($command);
+        $this->subscriber->onCommand(new ConsoleCommandEvent($command, new ArrayInput([]), new NullOutput()));
+        unset($command);
+        gc_collect_cycles();
+
+        self::assertNull($reference->get());
+        self::assertNull(Context::storage()->scope());
+        self::assertCount(1, $this->exporter->getSpans());
     }
 
     public function testResetDoesNotDrainActiveSpans(): void

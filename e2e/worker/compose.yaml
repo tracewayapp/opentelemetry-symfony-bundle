@@ -3,6 +3,11 @@ services:
     image: dunglas/frankenphp:1-php8.5@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
     working_dir: /repo/e2e/conformance
     entrypoint: ["frankenphp", "run", "--config", "/repo/e2e/worker/Caddyfile"]
+    # The image probes the disabled admin port. Keep probes out of the PHP request counts.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 2s
     volumes:
       - ../../src:/repo/src:ro
       - ../../config:/repo/config:ro
@@ -16,13 +21,14 @@ services:
     ports:
       - "127.0.0.1:${WORKER_PORT:-28470}:8080"
     environment:
+      GC_EVERY: "${GC_EVERY:-1}"
       OTEL_SERVICE_NAME: traceway-worker
       OTEL_PHP_AUTOLOAD_ENABLED: "true"
       OTEL_PHP_DETECTORS: env,host,os,process,service_instance
       OTEL_TRACES_EXPORTER: otlp
       OTEL_LOGS_EXPORTER: otlp
       OTEL_METRICS_EXPORTER: otlp
-      OTEL_METRIC_EXPORT_INTERVAL: "200"
+      OTEL_METRIC_EXPORT_INTERVAL: "${WORKER_METRIC_INTERVAL_MS:-200}"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
       OTEL_EXPORTER_OTLP_PROTOCOL: ${PROTOCOL:-http/protobuf}
       TRACEWAY_TEST_TOKEN: ${TRACEWAY_TEST_TOKEN:-}

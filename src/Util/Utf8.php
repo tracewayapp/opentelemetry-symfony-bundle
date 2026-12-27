@@ -17,6 +17,26 @@ final class Utf8
         return mb_check_encoding($text, 'UTF-8') ? $text : mb_scrub($text, 'UTF-8');
     }
 
+    /**
+     * @template T
+     *
+     * @param iterable<array-key, T> $attributes
+     *
+     * @return array<non-empty-string, T|string>
+     */
+    public static function attributes(iterable $attributes): array
+    {
+        $clean = [];
+        foreach ($attributes as $key => $value) {
+            // OpenTelemetry forbids the empty key.
+            if ('' !== $key = self::scrub((string) $key)) {
+                $clean[$key] = \is_string($value) ? self::scrub($value) : $value;
+            }
+        }
+
+        return $clean;
+    }
+
     /** Like mb_strcut(), which symfony/polyfill-mbstring lacks: at most this many bytes, and no half character at the end. */
     public static function cut(string $text, int $maxBytes): string
     {

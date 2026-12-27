@@ -19,7 +19,12 @@ create directly with `new` can bypass service decoration.
 | Scheduler | `CONSUMER` | Task, schedule, trigger, next run and cancellation |
 | Mailer | `PRODUCER`, `CLIENT` | Message creation and transport delivery, recipient count, message ID and transport selection |
 | Doctrine DBAL 3.6+ and 4.x | `CLIENT` | Queries, affected tables, transactions and connection failures. SQL text is opt-in. |
+| Redis and Predis | `CLIENT` | [Command name and outcome](integrations.md#redis) when enabled |
+| API Platform | Existing `SERVER` span | [Operation and resource](integrations.md#api-platform) when enabled |
+| Workflow and Security | Current span | [Completed transitions](integrations.md#workflow) and [authentication events](integrations.md#security) when enabled |
 | Symfony Lock | `INTERNAL` | [Lock acquisition](configuration.md#symfony-lock) time and outcome when enabled |
+| Symfony Notifier | `INTERNAL` | [Notification sends](integrations.md) when enabled |
+| Symfony RateLimiter | `INTERNAL` | [Limiter decisions or storage calls](integrations.md) depending on the Symfony version |
 | Symfony Cache | `INTERNAL` | Reads, hits, misses, deletes, clears and tag invalidation. [PSR-6 operations][cache] are opt-in. |
 | Twig | `INTERNAL` | Template names and nested renders |
 | Symfony AI | `CLIENT`, `INTERNAL` | Agents, model calls, token usage, streamed results and tool calls. [Content capture][ai] is opt-in. |
@@ -99,8 +104,11 @@ such header by default.
 
 - Review [4.4 changes and verification](4.4.md), including the worker
   tests and the checks for deployments upgrading from 4.2.1.
+- [Limit baggage, select AI operations and investigate repeated queries](diagnostics.md).
+- [Choose an OTLP receiver](deployment-examples.md) or [move from Worldia](migrating-from-worldia.md).
 - [Protect sensitive data](privacy.md) before turning on content capture.
-
+- [Configure native OTLP/gRPC](grpc.md) and check delivery to a Collector.
+- [Import the Grafana dashboard and configure Prometheus alerts](monitoring.md).
 - **Configure the application.** See the [configuration reference][config],
   [metrics guide][metrics] and [AWS X-Ray setup][xray].
 - **Investigate a problem.** Run [the doctor command][doctor], inspect a
@@ -108,7 +116,8 @@ such header by default.
 - **Prepare for production.** Review [deployment][deploy], [performance][perf],
   [data handling][privacy] and [semantic conventions][semconv].
 - **Check the evidence.** Read the [Symfony 8.2 test report][report], the
-  [4.3 verification results][results] and the [PHP 8.6 results][php86], or
+  [4.3 verification results][results], the [PHP 8.6 results][php86] and the
+  [reliability and standards results][reliability], or
   [run the checks locally][e2e].
 - **Upgrade.** Follow the guides for [2.0][v2], [3.0][v3], [4.0][v4] and
   [4.3][v43]. See the [changelog][changes] for individual releases.
@@ -136,6 +145,7 @@ such header by default.
 [report]: production-test-results.md
 [results]: 4.3.md#verification
 [php86]: php-8.6-test-results.md
+[reliability]: reliability-test-results.md
 [e2e]: ../e2e/README.md
 [v2]: ../UPGRADE-2.0.md
 [v3]: ../UPGRADE-3.0.md

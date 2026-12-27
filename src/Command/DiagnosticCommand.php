@@ -31,13 +31,19 @@ abstract class DiagnosticCommand extends Command
             $payload = ['version' => 1, 'exit_code' => $exitCode, 'message' => $message, 'details' => (object) $details];
             $output->writeln(json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
         } else {
-            $output->writeln($message, OutputInterface::OUTPUT_RAW);
-            foreach ($details as $name => $value) {
-                $output->writeln(\sprintf('  %-42s %s', $name, \is_string($value) ? $value : json_encode($value, \JSON_THROW_ON_ERROR)), OutputInterface::OUTPUT_RAW);
-            }
+            $this->renderText($output, $message, $details);
         }
 
         return $exitCode;
+    }
+
+    /** @param array<string, scalar|null> $details */
+    protected function renderText(OutputInterface $output, string $message, array $details): void
+    {
+        $output->writeln($message, OutputInterface::OUTPUT_RAW);
+        foreach ($details as $name => $value) {
+            $output->writeln(\sprintf('  %-42s %s', $name, \is_string($value) ? $value : json_encode($value, \JSON_THROW_ON_ERROR)), OutputInterface::OUTPUT_RAW);
+        }
     }
 
     /** @return array{int, string, array<string, scalar|null>} */

@@ -21,6 +21,13 @@ final class InstrumentationReportPass implements CompilerPassInterface
         Bundle\Mailer\TraceableMailer::class => 'traces.mailer',
         Bundle\Mailer\TraceableTransports::class => 'traces.mailer.transports',
         Bundle\Lock\TraceableLockFactory::class => 'traces.lock',
+        Bundle\RateLimiter\TraceableRateLimiterFactory::class => 'traces.rate_limiter',
+        Bundle\RateLimiter\TraceableStorage::class => 'traces.rate_limiter.storage',
+        Bundle\Notifier\TraceableNotifier::class => 'traces.notifier',
+        Bundle\EventSubscriber\ApiPlatformSubscriber::class => 'traces.api_platform',
+        Bundle\EventSubscriber\WorkflowSubscriber::class => 'traces.workflow',
+        Bundle\EventSubscriber\SecuritySubscriber::class => 'traces.security',
+        Bundle\Redis\TraceablePredisClient::class => 'traces.redis.predis',
         Bundle\Doctrine\Middleware\TraceableMiddleware::class => 'traces.doctrine',
         Bundle\Cache\TraceableCachePool::class => 'traces.cache',
         Bundle\Cache\TraceableTagAwareCachePool::class => 'traces.cache',
@@ -48,6 +55,7 @@ final class InstrumentationReportPass implements CompilerPassInterface
         }
 
         $counts = array_fill_keys(self::COMPONENTS, 0);
+        $counts['traces.redis.native'] = \count($container->findTaggedServiceIds('open_telemetry.redis.native'));
         foreach ($container->getDefinitions() as $definition) {
             $component = self::COMPONENTS[$definition->getClass() ?? ''] ?? null;
             if (null !== $component && !$definition->isAbstract()) {

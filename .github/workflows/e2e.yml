@@ -5,6 +5,11 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      million_requests:
+        description: Run an additional million requests with 1% sampling
+        type: boolean
+        default: false
   schedule:
     - cron: '25 2 * * 1'
 
@@ -100,6 +105,28 @@ jobs:
           git archive v4.2.1 src | tar -x -C "$RUNNER_TEMP/stable"
           python3 e2e/performance/check.py "$RUNNER_TEMP/stable"
 
+      - name: Check performance against the pull request base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir "$RUNNER_TEMP/base"
+          git archive "$BASE_SHA" src | tar -x -C "$RUNNER_TEMP/base"
+          python3 e2e/performance/check.py "$RUNNER_TEMP/base" --max-regression 15
+
+  redis-cluster:
+    name: Native Redis Cluster tracing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - run: bash e2e/redis-cluster/run.sh
+
   worker-soak:
     name: 100,000 requests through persistent workers
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -114,5 +141,23 @@ jobs:
       - run: bash e2e/worker/run.sh
         env:
           REQUESTS: '100000'
+          KEEP_ALIVE: '1'
+          PROTOCOL: http/protobuf
+      - name: Exercise mixed sampling at a sustained rate with normal PHP garbage collection
+        run: bash e2e/worker/run.sh
+        env:
+          REQUESTS: '30000'
+          TARGET_RPS: '150'
+          SAMPLED_PERCENT: '10'
+          GC_EVERY: '0'
+          KEEP_ALIVE: '1'
+          PROTOCOL: http/protobuf
+      - name: Exercise one million requests with automatic garbage collection
+        if: github.event_name == 'workflow_dispatch' && inputs.million_requests
+        run: bash e2e/worker/run.sh
+        env:
+          REQUESTS: '1000000'
+          SAMPLED_PERCENT: '1'
+          GC_EVERY: '0'
           KEEP_ALIVE: '1'
           PROTOCOL: http/protobuf

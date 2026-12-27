@@ -53,7 +53,7 @@ final class MeteredTransportsTest extends TestCase
         $attr = $counterPoints[0]->attributes->toArray();
         self::assertSame('symfony_mailer', $attr['messaging.system.name']);
         self::assertSame('send', $attr['messaging.operation.name']);
-        self::assertSame('send', $attr['messaging.operation.type']);
+        self::assertArrayNotHasKey('messaging.operation.type', $attr);
         self::assertArrayNotHasKey('error.type', $attr);
         self::assertArrayNotHasKey('messaging.destination.name', $attr);
 
@@ -63,6 +63,7 @@ final class MeteredTransportsTest extends TestCase
 
         $histPoints = [...$hist->data->dataPoints];
         self::assertCount(1, $histPoints);
+        self::assertSame('send', $histPoints[0]->attributes->get('messaging.operation.type'));
         self::assertSame(1, $histPoints[0]->count);
         self::assertGreaterThanOrEqual(0.0, $histPoints[0]->sum);
     }

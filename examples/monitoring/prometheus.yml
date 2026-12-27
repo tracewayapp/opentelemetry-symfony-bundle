@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: symfony-collector
+    # Keep the application's job and instance labels from the trusted Collector.
+    honor_labels: true
+    static_configs:
+      - targets: ['127.0.0.1:8889']

@@ -9,6 +9,7 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\Context\Context;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
+use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
@@ -76,9 +77,7 @@ final class StatementTracer
             return $op();
         } catch (\Throwable $e) {
             if ($this->shouldTrace()) {
-                $span = $this->startSpan($sql, $start);
-                DbSpanBuilder::recordFailure($span, $e, $this->dbSystem);
-                $span->end();
+                $this->record($sql, $start, Clock::getDefault()->now(), $e, null);
             }
 
             throw $e;
@@ -100,7 +99,8 @@ final class StatementTracer
      */
     private function trace(string $sql, \Closure $op, ?MainSpanTotals $totals = null): mixed
     {
-        $start = Clock::getDefault()->now();
+        $clock = Clock::getDefault();
+        $start = $clock->now();
         $failure = null;
 
         try {
@@ -110,25 +110,31 @@ final class StatementTracer
 
             throw $e;
         } finally {
-            $end = Clock::getDefault()->now();
+            $end = $clock->now();
+            $duration = $end - $start;
+            $pattern = null;
             if (null !== $totals) {
-                Capture::current()?->statement($sql, $this->dbSystem, $end - $start);
+                Capture::current()?->statement($sql, $this->dbSystem, $duration);
+                $pattern = $this->options->diagnostics?->record($sql, $this->dbSystem, $this->dbName, $duration);
                 ++$totals->queries;
-                $totals->queryNanoseconds += $end - $start;
+                $totals->queryNanoseconds += $duration;
             }
-            if (null !== $failure || $end - $start >= $this->options->minDurationMs * 1_000_000) {
-                $this->record($sql, $start, $end, $failure);
+            if (null !== $failure || $duration >= $this->options->minDurationMs * 1_000_000) {
+                $this->record($sql, $start, $end, $failure, $pattern);
             }
         }
     }
 
-    private function record(string $sql, int $start, int $end, ?\Throwable $failure): void
+    private function record(string $sql, int $start, int $end, ?\Throwable $failure, ?int $pattern): void
     {
         if (false === $this->options->spanBudget?->tryAcquire()) {
             return;
         }
 
         $span = $this->startSpan($sql, $start);
+        if (null !== $pattern) {
+            $span->setAttribute('traceway.db.query.pattern', $pattern);
+        }
         if (null !== $failure) {
             DbSpanBuilder::recordFailure($span, $failure, $this->dbSystem);
         }
@@ -154,6 +160,10 @@ final class StatementTracer
     /** Check before allocating a closure for a query or prepared statement. */
     public function shouldTrace(): bool
     {
+        if (FiberContext::isUnbound()) {
+            return false;
+        }
+
         $context = Context::getCurrent();
         $parent = Span::fromContext($context);
 

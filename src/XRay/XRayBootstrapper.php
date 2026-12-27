@@ -23,7 +23,7 @@ final class XRayBootstrapper
     public function __construct(string $propagator, string $idGenerator, iterable $spanProcessors = [], ?SamplerInterface $sampler = null)
     {
         if (!class_exists(\OpenTelemetry\Contrib\Aws\Xray\Propagator::class)) {
-            throw new \LogicException('X-Ray support requires "open-telemetry/contrib-aws". Run: composer require open-telemetry/contrib-aws');
+            throw new \LogicException('X-Ray support requires "open-telemetry/contrib-aws". Run "composer require open-telemetry/contrib-aws".');
         }
 
         Globals::registerInitializer(

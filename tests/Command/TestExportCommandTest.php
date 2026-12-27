@@ -86,7 +86,7 @@ final class TestExportCommandTest extends TestCase
     }
 
     #[DataProvider('unsuccessfulResponses')]
-    public function testDoesNotClaimDeliveryOrDiscloseReceiverDetails(int $status, string $body, string $type): void
+    public function testDoesNotClaimDeliveryOrDiscloseReceiverDetails(int $status, string $body, string $type, ?string $hint = null): void
     {
         $http = new MockHttpClient(new MockResponse($body, ['http_code' => $status, 'response_headers' => ['content-type: '.$type, 'Location: https://example.invalid/private']]));
         $tester = new CommandTester(new TestExportCommand(CheckTestHelper::envStub(['OTEL_EXPORTER_OTLP_PROTOCOL' => 'http/json']), $http));
@@ -98,14 +98,19 @@ final class TestExportCommandTest extends TestCase
         self::assertSame(1, $report['exit_code']);
         self::assertSame($status, $report['details']['http_status']);
         self::assertArrayNotHasKey('trace_id', $report['details']);
+        if (null !== $hint) {
+            self::assertStringContainsString($hint, $report['message']);
+        }
     }
 
-    /** @return iterable<string, array{int, string, string}> */
+    /** @return iterable<string, array{int, string, string, 3?: string}> */
     public static function unsuccessfulResponses(): iterable
     {
         yield 'redirect' => [307, 'private', 'text/plain'];
-        yield 'unauthorized' => [401, 'private', 'application/json'];
-        yield 'unavailable' => [503, 'private', 'text/plain'];
+        yield 'unauthorized' => [401, 'private', 'application/json', 'credentials'];
+        yield 'missing path' => [404, 'private', 'text/html', 'endpoint'];
+        yield 'unsupported encoding' => [415, 'private', 'text/plain', 'protocol'];
+        yield 'unavailable' => [503, 'private', 'text/plain', 'capacity'];
         yield 'missing acknowledgement' => [204, '', 'application/json'];
         yield 'wrong protocol' => [200, '{}', 'text/html'];
         yield 'invalid body' => [200, 'private', 'application/json'];

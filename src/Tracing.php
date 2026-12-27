@@ -39,14 +39,14 @@ final class Tracing implements TracingInterface, ResetInterface
         array $attributes = [],
         int $kind = SpanKind::KIND_INTERNAL,
     ): mixed {
-        if (!$this->isEnabled()) {
+        if (FiberContext::isUnbound() || !$this->isEnabled()) {
             return $callback();
         }
 
         $span = $this->getTracer()
             ->spanBuilder(Utf8::scrub($name))
             ->setSpanKind($kind)
-            ->setAttributes($attributes)
+            ->setAttributes([] === $attributes ? [] : Utf8::attributes($attributes))
             ->startSpan();
 
         $open = OpenSpan::activate($this, $span);

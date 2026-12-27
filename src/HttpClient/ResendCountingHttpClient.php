@@ -9,6 +9,7 @@ use Symfony\Component\HttpClient\DecoratorTrait;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Contracts\Service\ResetInterface;
+use Traceway\OpenTelemetryBundle\FiberContext;
 
 /**
  * Sits outside Symfony's RetryableHttpClient and gives each request a
@@ -25,7 +26,7 @@ final class ResendCountingHttpClient implements HttpClientInterface, ResetInterf
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
         $extra = isset($options['extra']) && \is_array($options['extra']) ? $options['extra'] : [];
-        if (!($extra[ResendCounter::OPTION] ?? null) instanceof ResendCounter) {
+        if (!FiberContext::isUnbound() && !($extra[ResendCounter::OPTION] ?? null) instanceof ResendCounter) {
             $extra[ResendCounter::OPTION] = new ResendCounter(Context::getCurrent());
             $options['extra'] = $extra;
         }

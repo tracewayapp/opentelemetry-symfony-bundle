@@ -66,18 +66,21 @@ final class SqlSummary
 
     public static function of(string $sql, string $dbSystem): self
     {
-        if (isset(self::$cache[$dbSystem][$sql])) {
-            return self::$cache[$dbSystem][$sql];
+        if (\strlen($sql) > self::MAX_CACHED_SQL_LENGTH) {
+            return self::parse($sql, $dbSystem);
+        }
+
+        // A long-lived worker must not keep SQL literals or comments as cache keys.
+        $key = hash('xxh128', $sql, true);
+        if (isset(self::$cache[$dbSystem][$key])) {
+            return self::$cache[$dbSystem][$key];
         }
 
         $summary = self::parse($sql, $dbSystem);
-
-        if (\strlen($sql) <= self::MAX_CACHED_SQL_LENGTH) {
-            if (\count(self::$cache[$dbSystem] ?? []) >= self::MAX_CACHED) {
-                self::$cache[$dbSystem] = [];
-            }
-            self::$cache[$dbSystem][$sql] = $summary;
+        if (\count(self::$cache[$dbSystem] ?? []) >= self::MAX_CACHED) {
+            self::$cache[$dbSystem] = [];
         }
+        self::$cache[$dbSystem][$key] = $summary;
 
         return $summary;
     }

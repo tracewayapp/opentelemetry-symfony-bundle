@@ -19,6 +19,7 @@ use Symfony\Component\Messenger\Middleware\StackMiddleware;
 use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Traceway\OpenTelemetryBundle\Ai\GenAi;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBuilder;
+use Traceway\OpenTelemetryBundle\Instrumentation\SpanAttributeProviderInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanNameResolverInterface;
 use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
@@ -91,6 +92,25 @@ final class Utf8Test extends TestCase
         self::assertStringNotContainsString('bytes_value', (new SpanConverter())->convert($spans)->serializeToJsonString());
         self::assertSame('SELECT caf?', $spans[0]->getName());
         self::assertSame('SELECT 1 FROM caf?', $spans[0]->getAttributes()->get('db.query.text'));
+    }
+
+    public function testNoAttributeKeyCostsTheWholeExport(): void
+    {
+        $this->setUpOTel();
+        $tracer = Globals::tracerProvider()->getTracer('test');
+
+        (new Tracing('test'))->trace('import', static fn (): int => 1, ["caf\xe9" => "th\xe9", '' => 'dropped', 'rows' => 3]);
+        $provider = $this->createStub(SpanAttributeProviderInterface::class);
+        $provider->method('attributes')->willReturn(["caf\xe9" => "th\xe9", '' => 'dropped', 'rows' => 3]);
+        $span = $tracer->spanBuilder('GET')->startSpan();
+        (new SpanCustomization([$provider], []))->apply($span, Request::create('/'), 'GET');
+        $span->end();
+
+        $spans = $this->exporter->getSpans();
+        self::assertCount(2, $spans);
+        self::assertSame(['caf?' => 'th?', 'rows' => 3], $spans[0]->getAttributes()->toArray());
+        self::assertSame(['caf?' => 'th?', 'rows' => 3], $spans[1]->getAttributes()->toArray());
+        self::assertStringNotContainsString('bytes_value', (new SpanConverter())->convert($spans)->serializeToJsonString());
     }
 
     public function testNoLogContextKeyCostsTheWholeExport(): void

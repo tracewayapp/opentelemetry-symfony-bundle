@@ -20,6 +20,8 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\InstrumentationRep
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\LockTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewarePass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\RateLimiterTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\RedisTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
@@ -87,6 +89,8 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new HttpClientMetricsPass());
         $container->addCompilerPass(new CacheTracingPass());
         $container->addCompilerPass(new LockTracingPass());
+        $container->addCompilerPass(new RateLimiterTracingPass());
+        $container->addCompilerPass(new RedisTracingPass());
         $container->addCompilerPass(new MessengerMiddlewarePass(), priority: 10);
         $container->addCompilerPass(new UserIdPass());
         $container->addCompilerPass(new AiInstrumentationPass());
@@ -108,11 +112,43 @@ final class OpenTelemetryBundle extends Bundle
         if (\is_string($meter)) {
             OutageAwareTransportFactory::register(\PHP_INT_MAX, 0, '');
         }
+        $this->resolveFlexServiceName();
         $this->bootSdkConfig();
         $this->autoloadSdkEnabledInDotenv();
         $this->applyMetricsTemporality($this->usePutEnv());
         $this->bootTracerProvider();
         $this->applyProcessWideOptions();
+    }
+
+    /** Older community recipes put the literal %project_name% in .env. Never change a process variable. */
+    private function resolveFlexServiceName(): void
+    {
+        $key = Variables::OTEL_SERVICE_NAME;
+        if ('%project_name%' !== ($_SERVER[$key] ?? $_ENV[$key] ?? null) || false !== getenv($key)) {
+            return;
+        }
+
+        $dotenv = $_SERVER['SYMFONY_DOTENV_VARS'] ?? $_ENV['SYMFONY_DOTENV_VARS'] ?? '';
+        if (!\is_string($dotenv) || !\in_array($key, explode(',', $dotenv), true)) {
+            return;
+        }
+
+        unset($_SERVER[$key], $_ENV[$key]);
+        // Give a configured service.name resource priority over the package name.
+        /** @var array{resource_attributes: array<string, scalar|null>}|null $sdk */
+        $sdk = $this->container?->hasParameter('open_telemetry.sdk.config') ? $this->container->getParameter('open_telemetry.sdk.config') : null;
+        $resources = getenv(Variables::OTEL_RESOURCE_ATTRIBUTES);
+        if (false === $resources) {
+            $resources = $_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES] ?? $_ENV[Variables::OTEL_RESOURCE_ATTRIBUTES] ?? '';
+        }
+        if (isset($sdk['resource_attributes']['service.name']) || (\is_string($resources) && preg_match('/(?:^|,)\s*service\.name\s*=/', $resources))) {
+            return;
+        }
+
+        $package = InstalledVersions::getRootPackage()['name'];
+        if ('__root__' !== $package && 'symfony/skeleton' !== $package) {
+            $_SERVER[$key] = $_ENV[$key] = $package;
+        }
     }
 
     /** Built here and not by its first event: with traces.kernel the dispatcher resolves the SDK before any listener runs. */
@@ -295,7 +331,13 @@ final class OpenTelemetryBundle extends Bundle
             $new[] = \sprintf('%1$s=%2$s', $key, rawurlencode($value));
         }
 
-        $this->setEnvVariable($name, implode(',', $new), $usePutEnv);
+        // The SDK reads getenv() before $_SERVER, so a variable of the process environment hides the merged value.
+        $isHidden = !$usePutEnv && false !== getenv($name);
+        if ($isHidden && \PHP_ZTS) {
+            self::logWarning(\sprintf('%1$s is set in the process environment, which hides the values configured under "open_telemetry.sdk". Add them to that variable or set "sdk.use_putenv" to true.', $name));
+        }
+
+        $this->setEnvVariable($name, implode(',', $new), $usePutEnv || ($isHidden && !\PHP_ZTS));
     }
 
     private function setEnvVariable(string $name, string $value, bool $usePutEnv): void

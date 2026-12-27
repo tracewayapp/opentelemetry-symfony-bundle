@@ -54,6 +54,8 @@ the SDK independently if you set `OTEL_PHP_AUTOLOAD_ENABLED=true`.
 | Decide which spans to keep | [Tracing][tracing], [sampling][sampling], [performance guide][performance] |
 | Inspect a request | [Request details][request], [kernel events][kernel], [trace links][links] |
 | Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache], [Lock](#symfony-lock) |
+| Enable Redis, API Platform, Security, Workflow, RateLimiter or Notifier | [Optional integrations](integrations.md) |
+| Select baggage keys, AI calls or query diagnostics | [Propagation and diagnostics](diagnostics.md) |
 | Trace background work | [Console][console], [Messenger][messenger], [Scheduler and Mailer][scheduler] |
 | Trace templates or model calls | [Twig][twig], [Symfony AI][ai] |
 | Export other signals | [Logs][logs], [metrics][metrics] |
@@ -119,6 +121,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
 ```
 
 Run [`traceway:doctor`][doctor] to check the required dependencies.
+See [OTLP/gRPC](grpc.md) for the complete setup and a delivery test for
+traces, metrics and logs.
 
 ## SDK Settings
 
@@ -143,8 +147,13 @@ Configuring the `sdk` section enables it unless you explicitly set
 `enabled: false`. The bundle merges these maps with `OTEL_RESOURCE_ATTRIBUTES`
 and `OTEL_EXPORTER_OTLP_HEADERS`. The bundle's value wins for duplicate keys.
 
-By default the bundle writes to `$_SERVER` and `$_ENV`. Keep `sdk.use_putenv`
-disabled in threaded runtimes because `putenv()` changes process-wide state.
+By default the bundle writes to `$_SERVER` and `$_ENV`. The SDK reads the
+process environment first. If your container already sets one of these
+variables, the bundle also updates the process environment on non-threaded
+PHP builds. On threaded builds such as FrankenPHP it logs a warning and
+leaves the variable alone, because `putenv()` changes state shared by all
+threads. Add the values to the variable itself, or set `sdk.use_putenv` if
+every application in the process uses the same values.
 
 ## When the Collector Is Down
 
@@ -317,7 +326,9 @@ open_telemetry:
             captured_response_headers: ['X-Cache']
 ```
 
-An empty `propagate_to` list allows every host. A leading dot matches the
+An empty `propagate_to` list allows trace headers to every host. If you enable
+[managed baggage](diagnostics.md#share-a-value-with-a-downstream-service),
+only explicitly allowed hosts receive baggage. A leading dot matches the
 domain itself and its subdomains. Host exclusions match exact hostnames.
 The bundle skips URLs beginning with `OTEL_EXPORTER_OTLP_ENDPOINT` to avoid
 tracing its own exports. Header capture sees explicitly supplied headers.
@@ -455,7 +466,18 @@ A busy lock can return `false` without an error. An exception sets the
 error status and records its class. The span omits the resource name
 and exception message. Release and refresh calls produce no spans.
 
+## Redis, API Platform, Workflow and Security
+
+Set `traces.redis`, `traces.api_platform`, `traces.workflow` or
+`traces.security` to `true` to enable an integration. See [optional
+integrations](integrations.md) for dependencies, client selection
+and the data each one records.
+
 ## Doctrine DBAL
+
+Enable [query diagnostics](diagnostics.md#identify-repeated-and-slow-queries)
+to investigate repeated queries and slow statements without exporting SQL.
+The limits apply separately to each recorded unit of work.
 
 Start with the query count and total duration on the main span. If you need
 to see the slowest statements, set a duration threshold and limit the number
@@ -480,6 +502,11 @@ open_telemetry:
 | `record_statements` | `false` | `sanitized` masks string and numeric literals and removes comments. `true` records the original SQL, which can contain secrets. |
 | `max_statement_length` | `16384` | Maximum bytes of recorded SQL after masking. Zero removes the limit. |
 | `propagate_context` | `false` | Add a trace comment to SQL sent to the database. |
+
+All traced connections in a request or message share one database limit.
+Failed connection attempts and failed calls to `prepare()` also count.
+Fibers that inherit the same request context share its limit. A separate
+request keeps its own count even when the two Fibers take turns running.
 
 With kernel tracing enabled, a controller span can carry the dropped count.
 Look across the trace for the last reported total. The separate
@@ -581,6 +608,8 @@ record unredacted prompts, answers, tool arguments and results. The default
 `max_content_length` is 4,096 bytes per text. Review the settings for
 [diagnostic capture][diagnostics] separately. You can collect
 [AI metrics][ai-metrics] without recording content.
+To restrict capture to particular routes, commands or message classes,
+configure [inclusion and exclusion lists](diagnostics.md#capture-ai-content-for-selected-operations).
 
 Use `excluded_routes`, `excluded_commands`, `excluded_messages` and
 `excluded_content` under `traces.ai` to limit which conversations and
@@ -665,7 +694,7 @@ host exclusions under `metrics` if you want to suppress both signals.
 
 ## Complete Defaults
 
-These are the defaults for the 4.4 development branch. Use the smaller examples above
+These are the defaults for 4.4. Use the smaller examples above
 to override individual settings. In particular, a copied `enabled: false`
 keeps an optional section disabled even when you add other options.
 
@@ -711,6 +740,12 @@ open_telemetry:
         span_processors: []
         max_spans_per_trace: 0
         sampling_voters: []
+        baggage:
+            enabled: false
+            allowed_keys: []
+            max_entries: 16
+            max_value_bytes: 256
+            max_bytes: 2048
         sampler: null
         flush:
             enabled: true
@@ -737,6 +772,19 @@ open_telemetry:
             root_spans: false
             all_buses: false
             excluded_messages: []
+        api_platform:
+            enabled: false
+        workflow:
+            enabled: false
+        security:
+            enabled: false
+        redis:
+            enabled: false
+            clients: []
+        notifier:
+            enabled: false
+        rate_limiter:
+            enabled: false
         lock:
             enabled: false
         doctrine:
@@ -748,6 +796,12 @@ open_telemetry:
             propagate_context: false
             max_statement_length: 16384
             max_spans_per_trace: 0
+            diagnostics:
+                enabled: false
+                repeat_threshold: 5
+                slow_query_ms: 100
+                max_patterns: 64
+                max_events: 16
         cache:
             enabled: true
             psr6: false
@@ -764,6 +818,9 @@ open_telemetry:
         ai:
             enabled: true
             record_content: false
+            included_routes: []
+            included_commands: []
+            included_messages: []
             excluded_routes: []
             excluded_commands: []
             excluded_messages: []

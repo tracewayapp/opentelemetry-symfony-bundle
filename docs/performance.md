@@ -17,6 +17,33 @@ can spend time exporting data after the client has received the response.
 Change one setting at a time. Keep traffic, PHP extensions and the receiver
 constant while comparing results.
 
+## Checking a Release with Production Traffic
+
+Start with a small group of application instances. Keep the previous
+version running alongside them. Use separate deployment labels or
+distinct `service.instance.id` values so you can compare both groups.
+Keep the same PHP settings, trace sampler, export protocol and Collector.
+Warm the Symfony and Twig caches and restart the workers before measuring.
+
+1. Check that the two groups serve a comparable mix of routes and status
+   codes. Use the [monitoring dashboard](monitoring.md) and your load
+   balancer's request counts to spot a missing telemetry stream.
+2. Compare p50, p95 and p99 latency by route, CPU per request and 5xx
+   rates. Include a peak period and a quiet period. For Messenger, compare
+   queue time, handler duration, retries and failures per transport.
+3. Track resident memory per process and live PHP memory at similar
+   request counts. Watch for repeated growth after the cache has warmed
+   up, worker restarts, and Collector retries or rejected data. Compare
+   spans per sampled trace on the same route.
+4. Record both revisions, observation windows, sample sizes, sampling
+   rates and the differences. Pause the rollout if either group is
+   missing data. Roll back the candidate if it exceeds your latency,
+   error or memory budget, then restart workers on the previous build.
+
+The [local worker tests](../e2e/README.md#persistent-workers-and-exporter-benchmarks)
+give you a repeatable workload before deployment. Production measurements
+also include your application code, infrastructure and actual traffic mix.
+
 ## Measuring an Application with Instrumentation Disabled
 
 Use [`open_telemetry.enabled: false`](configuration.md#disabling-automatic-instrumentation)
@@ -51,7 +78,7 @@ children, so the bundle leaves that decision to the sampler.
 ## Keeping Span Volume in Check
 
 If one request generates a large trace, start by reducing the number of
-spans it creates. In 4.3 you can combine a total budget with a smaller
+spans it creates. You can combine a total budget with a smaller
 database budget.
 
 ```yaml
@@ -64,7 +91,8 @@ open_telemetry:
             max_spans_per_trace: 50
             min_duration_ms: 5
         cache:
-            min_duration_ms: 5
+            min_duration_ms: 1
+            misses_are_spans: true
             excluded_pools: ['cache.system']
 ```
 
@@ -72,6 +100,13 @@ The [total limit][budget] includes the main span. The main span records
 `traceway.spans_dropped`. The separate database limit reports
 `traceway.db.spans_dropped` on the active parent, which may be the controller
 when kernel tracing is enabled.
+
+For an application with many fast cache hits, try the 1 ms threshold
+above. Misses and errors still get spans, and the main span counts hits
+even when they fall below the threshold. With this setting, a query in a
+cache callback appears alongside the cache span because the bundle decides
+whether to record the operation when it finishes. Keep the default of
+`0` if you need to see the query nested inside the cache span.
 
 - **Frequent queries and cache reads.** Fast operations still contribute
   to the [main span's totals][totals]. Look for a high query count even

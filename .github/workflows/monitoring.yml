@@ -1,0 +1,33 @@
+name: Monitoring examples
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/monitoring.yml'
+      - 'composer.json'
+      - 'examples/monitoring/**'
+      - 'src/EventSubscriber/OpenTelemetryMetricsSubscriber.php'
+      - 'src/Instrumentation/Health.php'
+      - 'src/Messenger/**'
+      - 'src/Metrics/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+      - name: Install the optional OTLP exporter in the CI checkout
+        run: composer require --dev --no-interaction --prefer-dist --no-progress open-telemetry/exporter-otlp:^1.3
+      - name: Fetch the pinned monitoring tools
+        run: docker pull grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+      - name: Check alerts and query the imported Grafana dashboard
+        run: python3 examples/monitoring/tests/check.py

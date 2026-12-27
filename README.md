@@ -45,7 +45,8 @@ $ composer require guzzlehttp/guzzle
 ```
 
 If Symfony Flex offers to install the community recipe, accept it to register
-the bundle. Otherwise, add the bundle to the existing array in `config/bundles.php`.
+the bundle. Non-interactive installs can skip community recipes. Check
+`config/bundles.php` and add the bundle to the existing array if it's missing.
 
 ```php
 // config/bundles.php
@@ -66,6 +67,8 @@ like to try the bundle without setting one up, run the [local Grafana demo][demo
 
 The following example sends traces to a Collector listening on port 4318.
 Replace `bookshop` with the name you want to search for in your backend.
+Set `OTEL_SERVICE_NAME` explicitly if the recipe left `%project_name%` in
+your environment file.
 
 ```dotenv
 # .env.local
@@ -131,14 +134,20 @@ before recording additional data.
 | Add a span around my own code | [Manual instrumentation][manual] |
 | Configure traces, logs or the SDK | [Configuration reference][config] |
 | Count events and measure latency | [Metrics][metrics] |
+| Set up Grafana and Prometheus alerts | [Monitoring guide](docs/monitoring.md) |
+| Send telemetry over native gRPC | [OTLP/gRPC setup and verification](docs/grpc.md) |
+| Trace Redis, API Platform, Workflow, Security, RateLimiter or Notifier | [Optional Symfony integrations](docs/integrations.md) |
 | Send trace context to AWS services | [AWS X-Ray][xray] |
 | Deploy PHP-FPM or long-running workers | [Deployment][deploy] |
 | Reduce overhead or export volume | [Performance][performance] |
 | Check attribute names and coverage | [Semantic conventions][semconv] |
 | Protect credentials, SQL and AI content | [Privacy controls](docs/privacy.md) |
-| Check a deployment or send a test span | [CLI diagnostics](docs/doctor.md) |
+| Filter baggage and AI content or spot repeated queries | [Baggage and diagnostics](docs/diagnostics.md) |
+| Choose a receiver and deploy from CI | [Deployment examples](docs/deployment-examples.md) |
+| Move from Worldia | [Migration guide](docs/migrating-from-worldia.md) |
+| Check a deployment or send test traces, metrics and logs | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
-| Evaluate the 4.4 development branch | [What's new and verification results](docs/4.4.md) |
+| Prepare for 4.4 | [What's new and verification results](docs/4.4.md) |
 
 The documentation on this branch includes unreleased changes. If you use a
 published version, select its Git tag or check the [release history][changes].

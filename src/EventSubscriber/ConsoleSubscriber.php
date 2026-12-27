@@ -21,6 +21,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanCustomization;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
+use Traceway\OpenTelemetryBundle\Instrumentation\WhenFreed;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 use Traceway\OpenTelemetryBundle\Util\Utf8;
 
@@ -38,8 +39,8 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
     /** Worker commands whose span lasts as long as the process; excluded from tracing unless traces.console.trace_long_running_commands is true. */
     public const LONG_RUNNING_COMMANDS = ['messenger:consume', 'messenger:consume-messages'];
 
-    /** @var \SplObjectStorage<Command, array{OpenSpan, bool}> */
-    private \SplObjectStorage $commandSpans;
+    /** @var \WeakMap<Command, array{OpenSpan, bool, WhenFreed}> */
+    private \WeakMap $commandSpans;
 
     /** @var array{OpenSpan, bool}|null Fallback for events with null command */
     private ?array $orphanSpan = null;
@@ -59,7 +60,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         private readonly ?SpanCustomization $customization = null,
     ) {
         $this->excludedCommands = array_values($excludedCommands);
-        $this->commandSpans = new \SplObjectStorage();
+        $this->commandSpans = new \WeakMap();
     }
 
     /**
@@ -90,14 +91,11 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         $commandName = $this->resolveCommandName($command);
 
         // A self-export could contact the collector in offline mode or append a span to the JSON report.
-        if (\in_array($commandName, ['traceway:test-export', 'traceway:debug:instrumentation', 'traceway:debug:config'], true)) {
+        if (\in_array($commandName, [
+            'traceway:doctor', 'traceway:test-export', 'traceway:setup', 'traceway:benchmark',
+            'traceway:debug:instrumentation', 'traceway:debug:config', 'traceway:debug:trace',
+        ], true)) {
             return;
-        }
-        if ('traceway:doctor' === $commandName) {
-            $input = $event->getInput();
-            if ($input->hasParameterOption(['--skip-network', '--production']) || 'json' === $input->getParameterOption('--format')) {
-                return;
-            }
         }
 
         if ($this->isExcluded($commandName) || !$this->isEnabled()) {
@@ -105,7 +103,7 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
         }
 
         // Nested re-runs of the same Command instance must not leak the previous entry.
-        if (null !== $command && $this->commandSpans->offsetExists($command)) {
+        if (null !== $command && isset($this->commandSpans[$command])) {
             $this->commandSpans[$command][0]->end();
         }
         if (null === $command) {
@@ -136,12 +134,13 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
             ? LongRunningCommandSpan::storeIn(Context::getCurrent()->withContextValue($span), $span)
             : MainSpan::contextFor($span);
 
-        $entry = [OpenSpan::activate($this, $span, $context), false];
+        $open = OpenSpan::activate($this, $span, $context);
 
         if (null !== $command) {
-            $this->commandSpans[$command] = $entry;
+            // Workers reset services between messages. Only a discarded command has finished for sure.
+            $this->commandSpans[$command] = [$open, false, new WhenFreed($open->endUnfinished(...))];
         } else {
-            $this->orphanSpan = $entry;
+            $this->orphanSpan = [$open, false];
         }
     }
 
@@ -161,12 +160,11 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
 
         SpanFailure::record($span, $event->getError());
 
-        $updated = [$open, true];
         $command = $event->getCommand();
-        if (null !== $command && $this->commandSpans->offsetExists($command)) {
-            $this->commandSpans[$command] = $updated;
+        if (null !== $command && isset($this->commandSpans[$command])) {
+            $this->commandSpans[$command][1] = true;
         } else {
-            $this->orphanSpan = $updated;
+            $this->orphanSpan = [$open, true];
         }
     }
 
@@ -191,19 +189,19 @@ final class ConsoleSubscriber implements EventSubscriberInterface, ResetInterfac
 
         $open->end();
 
-        if (null !== $command && $this->commandSpans->offsetExists($command)) {
-            $this->commandSpans->offsetUnset($command);
+        if (null !== $command && isset($this->commandSpans[$command])) {
+            unset($this->commandSpans[$command]);
         } else {
             $this->orphanSpan = null;
         }
     }
 
     /**
-     * @return array{OpenSpan, bool}|null
+     * @return array{OpenSpan, bool, 2?: WhenFreed}|null
      */
     private function resolveEntry(?Command $command): ?array
     {
-        if (null !== $command && $this->commandSpans->offsetExists($command)) {
+        if (null !== $command && isset($this->commandSpans[$command])) {
             return $this->commandSpans[$command];
         }
 

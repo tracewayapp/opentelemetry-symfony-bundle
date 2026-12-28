@@ -17,14 +17,14 @@
     "results": {
         "baseline": {
             "version": null,
-            "median_us_per_request": 21.83,
+            "median_us_per_request": 21.21,
             "samples_us_per_request": [
-                28.02,
-                21.72,
-                21.58,
-                23.32,
-                21.42,
-                21.94
+                25.99,
+                21.05,
+                21.19,
+                21.15,
+                22.8,
+                21.22
             ],
             "retained_bytes_deltas": [
                 0,
@@ -39,14 +39,14 @@
         },
         "traceway": {
             "version": "dev-local",
-            "median_us_per_request": 52.62,
+            "median_us_per_request": 49.92,
             "samples_us_per_request": [
-                54.08,
-                51.96,
-                53.96,
-                53.28,
-                50.99,
-                50.58
+                51.01,
+                51.28,
+                49.87,
+                49.96,
+                49.45,
+                49.81
             ],
             "retained_bytes_deltas": [
                 0,
@@ -63,14 +63,14 @@
         },
         "worldia": {
             "version": "3.15.0",
-            "median_us_per_request": 58.86,
+            "median_us_per_request": 61.99,
             "samples_us_per_request": [
-                64.77,
-                65.02,
-                58.77,
-                58.77,
-                58.94,
-                58.65
+                65.33,
+                63.43,
+                63.76,
+                58.5,
+                60.12,
+                60.55
             ],
             "retained_bytes_deltas": [
                 40,
@@ -107,14 +107,14 @@
     "results": {
         "baseline": {
             "version": null,
-            "median_us_per_request": 22.79,
+            "median_us_per_request": 21.25,
             "samples_us_per_request": [
-                25.08,
-                22.52,
-                23.05,
-                21.47,
-                21.05,
-                24.04
+                28.51,
+                21.21,
+                21.14,
+                21.24,
+                21.77,
+                21.27
             ],
             "retained_bytes_deltas": [
                 0,
@@ -129,14 +129,14 @@
         },
         "traceway": {
             "version": "dev-local",
-            "median_us_per_request": 44.55,
+            "median_us_per_request": 42.88,
             "samples_us_per_request": [
-                46.85,
-                45.19,
+                46.44,
                 43.39,
-                43.92,
-                43.7,
-                49.71
+                43.57,
+                42.22,
+                42.05,
+                42.36
             ],
             "retained_bytes_deltas": [
                 0,
@@ -151,14 +151,14 @@
         },
         "worldia": {
             "version": "3.15.0",
-            "median_us_per_request": 50.82,
+            "median_us_per_request": 50.01,
             "samples_us_per_request": [
-                52.76,
-                55.96,
-                56.74,
-                48.88,
-                48.41,
-                47.42
+                53.76,
+                52.98,
+                52.64,
+                47.13,
+                47.04,
+                47.39
             ],
             "retained_bytes_deltas": [
                 0,
@@ -192,14 +192,14 @@
     "results": {
         "baseline": {
             "version": null,
-            "median_us_per_request": 21.46,
+            "median_us_per_request": 21.23,
             "samples_us_per_request": [
-                29.16,
-                21.01,
-                21.65,
-                21.43,
-                21.38,
-                21.48
+                24.33,
+                20.97,
+                21.2,
+                21.15,
+                21.26,
+                23.16
             ],
             "retained_bytes_deltas": [
                 0,
@@ -214,14 +214,14 @@
         },
         "traceway": {
             "version": "dev-local",
-            "median_us_per_request": 64.21,
+            "median_us_per_request": 63.86,
             "samples_us_per_request": [
-                70.16,
-                64.65,
-                63.85,
-                63.5,
-                64.58,
-                63.84
+                65,
+                71.13,
+                62.7,
+                61.92,
+                62.73,
+                66.59
             ],
             "retained_bytes_deltas": [
                 0,
@@ -239,14 +239,14 @@
         },
         "worldia": {
             "version": "3.15.0",
-            "median_us_per_request": 63.39,
+            "median_us_per_request": 61.83,
             "samples_us_per_request": [
-                63.07,
-                65.81,
-                65.06,
-                63.7,
-                59.36,
-                60.57
+                70.47,
+                69.41,
+                63.81,
+                58.48,
+                59.85,
+                58.91
             ],
             "retained_bytes_deltas": [
                 40,
@@ -283,14 +283,14 @@
     "results": {
         "baseline": {
             "version": null,
-            "median_us_per_request": 30.32,
+            "median_us_per_request": 29.59,
             "samples_us_per_request": [
-                36.81,
-                30.68,
-                29.54,
-                30.15,
-                29.72,
-                30.5
+                38.41,
+                29.97,
+                29.55,
+                29.52,
+                29.62,
+                29.48
             ],
             "retained_bytes_deltas": [
                 0,
@@ -305,14 +305,14 @@
         },
         "traceway": {
             "version": "dev-local",
-            "median_us_per_request": 231.66,
+            "median_us_per_request": 224.04,
             "samples_us_per_request": [
-                246.74,
-                232.62,
-                242.95,
-                230.7,
-                224.05,
-                225.02
+                226.34,
+                220.31,
+                219.73,
+                237.51,
+                221.74,
+                226.94
             ],
             "retained_bytes_deltas": [
                 0,
@@ -350,14 +350,14 @@
         },
         "worldia": {
             "version": "3.15.0",
-            "median_us_per_request": 224.2,
+            "median_us_per_request": 216.88,
             "samples_us_per_request": [
-                226.26,
-                222.14,
-                216.75,
-                231.74,
-                216.5,
-                240.96
+                241.53,
+                217.73,
+                216.04,
+                221.3,
+                214.76,
+                214.42
             ],
             "retained_bytes_deltas": [
                 40,
@@ -414,14 +414,14 @@
     "results": {
         "baseline": {
             "version": null,
-            "median_us_per_request": 31.25,
+            "median_us_per_request": 31.48,
             "samples_us_per_request": [
-                36.42,
-                29.82,
-                32.4,
-                35.19,
-                30.1,
-                29.63
+                39.97,
+                32.37,
+                29.48,
+                29.72,
+                32.87,
+                30.6
             ],
             "retained_bytes_deltas": [
                 0,
@@ -436,14 +436,14 @@
         },
         "traceway": {
             "version": "dev-local",
-            "median_us_per_request": 102.64,
+            "median_us_per_request": 97.81,
             "samples_us_per_request": [
-                115.71,
-                100.4,
-                112.83,
-                104.88,
-                99,
-                98.12
+                102.08,
+                98.67,
+                96.95,
+                100.55,
+                96.48,
+                96.86
             ],
             "retained_bytes_deltas": [
                 0,
@@ -462,14 +462,14 @@
         },
         "worldia": {
             "version": "3.15.0",
-            "median_us_per_request": 102.25,
+            "median_us_per_request": 104.55,
             "samples_us_per_request": [
-                109.34,
-                108.45,
-                102.24,
-                102.26,
-                101.47,
-                101.12
+                107.12,
+                106.98,
+                102.11,
+                99.97,
+                107.34,
+                101.33
             ],
             "retained_bytes_deltas": [
                 40,

@@ -106,7 +106,7 @@ jobs:
         shell: bash
 
   compatibility:
-    name: Upgrade and performance against 4.2.1
+    name: Worker memory, upgrades and runtime cost
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -118,6 +118,9 @@ jobs:
           extensions: pdo_sqlite
           coverage: none
       - run: composer install --no-interaction --prefer-dist
+      - name: Check context release across alternating sampling decisions
+        run: php -d opcache.enable_cli=1 e2e/performance/reuse.php
+
       - name: Consume a queued message and compare the same workload
         run: |
           mkdir "$RUNNER_TEMP/stable"

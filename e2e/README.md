@@ -188,9 +188,17 @@ trusted checkout of the release you are upgrading from.
 
 ```console
 $ composer install
+$ php -d opcache.enable_cli=1 e2e/performance/reuse.php
 $ python3 e2e/performance/check.py /path/to/4.2.1
 $ REQUESTS=100000 KEEP_ALIVE=1 PROTOCOL=http/protobuf bash e2e/worker/run.sh
 ```
+
+The reuse test alternates between sampled and dropped requests 100,000
+times with automatic cycle collection off. It shares a prepared SQLite
+statement, a cache and a Twig extension across requests. Each iteration
+checks the result, span parents, trace IDs, query masking, cache and query
+totals, and release of the root span and context. After warmup, live PHP
+memory must stay within 512 KiB of its first measurement.
 
 The comparison uses the same dependencies for both versions. It serializes
 a Messenger envelope with the older code and checks its parent and trace

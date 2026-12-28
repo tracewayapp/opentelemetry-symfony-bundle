@@ -22,7 +22,10 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 - Reuse SDK tracers across worker resets when the provider stays the
   same. Keep Symfony 8.2 listener compilation available with kernel tracing.
 - Reduce request bookkeeping and repeated lookups on cache reads.
-  Skip unnecessary callbacks when masking SQL literals.
+  Reuse the warmed route map and omit empty customization services.
+- Skip repeated sampling checks under a dropped local parent. Reuse
+  metadata for short prepared DBAL statements while keeping redaction
+  and tracing decisions specific to each execution.
 
 ### Fixed
 

@@ -206,7 +206,7 @@ you use under sustained traffic.
 [later]: 4.3.md#verification
 [identity]: metrics.md#one-instance-identity-per-worker
 [privacy]: configuration.md#what-leaves-your-application
-[scenario]: ../e2e/conformance/scenario.php
+[scenario]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/conformance/scenario.php
 [deployment]: https://symfony.com/doc/current/deployment.html
 [standards]: https://symfony.com/doc/current/contributing/code/standards.html
 [scopes]: https://opentelemetry.io/docs/languages/php/instrumentation/
@@ -216,6 +216,6 @@ you use under sustained traffic.
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
 [scrub]: https://www.php.net/manual/en/function.mb-scrub.php
 [urls]: https://opentelemetry.io/docs/specs/semconv/url/
-[failures]: ../e2e/failures.php
+[failures]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/failures.php
 [writer]: https://opentelemetry.io/docs/specs/otel/metrics/data-model/#single-writer
-[tests]: ../e2e/README.md
+[tests]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md

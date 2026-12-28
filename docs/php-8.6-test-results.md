@@ -137,4 +137,4 @@ profiling and slow leaks over days were outside this run.
 [later]: 4.3.md#verification
 [outage]: configuration.md#when-the-collector-is-down
 [own]: semantic-conventions.md#bundle-specific-attributes
-[e2e]: ../e2e/README.md
+[e2e]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md

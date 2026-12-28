@@ -40,7 +40,7 @@ Warm the Symfony and Twig caches and restart the workers before measuring.
    missing data. Roll back the candidate if it exceeds your latency,
    error or memory budget, then restart workers on the previous build.
 
-The [local worker tests](../e2e/README.md#persistent-workers-and-exporter-benchmarks)
+The [local worker tests][bench]
 give you a repeatable workload before deployment. Production measurements
 also include your application code, infrastructure and actual traffic mix.
 
@@ -190,5 +190,5 @@ also include concurrent requests and a real Collector.
 [diagnostics]: 4.3.md#authorized-request-diagnostics
 [report]: production-test-results.md#worker-measurements
 [outage]: configuration.md#when-the-collector-is-down
-[bench]: ../e2e/README.md#persistent-workers-and-exporter-benchmarks
+[bench]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md#persistent-workers-and-exporter-benchmarks
 [results]: 4.3.md#worker-and-exporter-measurements

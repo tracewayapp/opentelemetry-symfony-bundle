@@ -147,12 +147,12 @@ such header by default.
 [results]: 4.3.md#verification
 [php86]: php-8.6-test-results.md
 [reliability]: reliability-test-results.md
-[e2e]: ../e2e/README.md
+[e2e]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md
 [v2]: ../UPGRADE-2.0.md
 [v3]: ../UPGRADE-3.0.md
 [v4]: ../UPGRADE-4.0.md
 [v43]: 4.3.md
-[changes]: ../CHANGELOG.md
+[changes]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CHANGELOG.md
 [issues]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues
 [security]: ../SECURITY.md
-[contribute]: ../CONTRIBUTING.md
+[contribute]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CONTRIBUTING.md

@@ -208,7 +208,7 @@ to repeat the standard gates.
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/
 [errors]: https://opentelemetry.io/docs/specs/semconv/general/recording-errors/
 [exceptions]: https://opentelemetry.io/docs/specs/semconv/exceptions/exceptions-spans/
-[failures]: ../e2e/failures.php
+[failures]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/failures.php
 [memory]: https://www.php.net/manual/en/function.memory-get-usage.php
-[checker]: ../e2e/conformance/check.php
+[checker]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/conformance/check.php
 [tests]: production-test-results.md#repeating-the-checks

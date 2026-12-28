@@ -73,7 +73,7 @@ dependencies with Composer and run the following command with Docker and
 $ e2e/redis-cluster/run.sh
 ```
 
-The [test](../e2e/redis-cluster/RedisClusterTest.php) builds the native PHP
+The [test][cluster-test] builds the native PHP
 extensions from checksum-verified PECL archives and starts three Redis
 primaries on an isolated loopback network. It checks commands on each
 primary, a server error followed by a cache miss, a thrown exception and
@@ -209,3 +209,5 @@ These are registration counts. A zero can
 mean the integration is disabled or Symfony has no matching service.
 For a working limiter, expect either a named factory or a storage wrapper,
 depending on the installed Symfony components.
+
+[cluster-test]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/redis-cluster/RedisClusterTest.php

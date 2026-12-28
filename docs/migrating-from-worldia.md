@@ -82,7 +82,7 @@ status codes, recording volume and sensitive fields. Update dashboards
 for the [attribute names](semantic-conventions.md) and [metric units](metrics.md).
 The example keeps a controller span. Its name comes from the resolved
 callable, so update filters that expect `sf.controller.main`. Compare the
-[span coverage and timings](../e2e/comparison/README.md) for the routes
+[span coverage and timings][comparison] for the routes
 you use most.
 
 The bundles use different Messenger stamps. Test pending messages in a
@@ -95,3 +95,4 @@ memory and Collector rejection rates over the same interval. Keep the old
 build available until the comparison is complete.
 
 [worldia]: https://github.com/worldia/instrumentation-bundle/blob/3.15.0/docs/config-reference.md
+[comparison]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/comparison/README.md

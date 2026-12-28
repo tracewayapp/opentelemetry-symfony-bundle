@@ -165,9 +165,9 @@ names or values in the changelog.
 
 [semconv]: https://opentelemetry.io/docs/specs/semconv/
 [upgrade]: 4.3.md#before-upgrading
-[scenario]: ../e2e/README.md#conformance
+[scenario]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md#conformance
 [weaver]: https://github.com/open-telemetry/weaver
-[checker]: ../e2e/conformance/check.php
+[checker]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/conformance/check.php
 [genai]: https://github.com/open-telemetry/semantic-conventions-genai
 [results]: 4.4.md#collector-and-semantic-conventions
 [http]: https://opentelemetry.io/docs/specs/semconv/http/http-spans/

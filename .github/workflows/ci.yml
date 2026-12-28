@@ -162,6 +162,10 @@ jobs:
       - name: Restrict DBAL version
         run: composer require --no-update --dev doctrine/dbal:${{ matrix.dbal }}
 
+      - name: Exercise X-Ray diagnostics without the optional AWS package
+        if: matrix.dbal == '^3.6'
+        run: composer remove --no-update --dev open-telemetry/contrib-aws
+
       - name: Pin PHPUnit version
         run: composer require --no-update --dev phpunit/phpunit:${{ matrix.phpunit }}
 
@@ -192,7 +196,7 @@ jobs:
 
       - name: Run PHPUnit with coverage
         if: ${{ matrix.coverage }}
-        run: vendor/bin/phpunit --coverage-clover coverage.xml ${{ matrix.fail_on_deprecation && '--fail-on-deprecation --fail-on-notice' || '' }}
+        run: php -d memory_limit=512M vendor/bin/phpunit --coverage-clover coverage.xml ${{ matrix.fail_on_deprecation && '--fail-on-deprecation --fail-on-notice' || '' }}
 
       - name: Upload coverage to Codecov
         if: ${{ matrix.coverage }}

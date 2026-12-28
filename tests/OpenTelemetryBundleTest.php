@@ -244,8 +244,6 @@ final class OpenTelemetryBundleTest extends TestCase
     {
         $_SERVER[Variables::OTEL_PHP_AUTOLOAD_ENABLED] = 'true';
         $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV,'.Variables::OTEL_PHP_AUTOLOAD_ENABLED;
-        $loaded = new \ReflectionProperty(OpenTelemetryBundle::class, 'sdkAutoloaded');
-        $loaded->setValue(null, false);
 
         try {
             foreach ([1, 2] as $boot) {
@@ -257,7 +255,6 @@ final class OpenTelemetryBundleTest extends TestCase
             self::assertCount(1, (new \ReflectionClass(Globals::class))->getStaticPropertyValue('initializers'), 'once, however often the kernel boots');
         } finally {
             unset($_SERVER['SYMFONY_DOTENV_VARS']);
-            $loaded->setValue(null, false);
         }
     }
 
@@ -617,6 +614,8 @@ final class OpenTelemetryBundleTest extends TestCase
         parent::tearDown();
 
         Globals::reset();
+        // Reset the bundle's once-per-process guard together with the SDK initializers.
+        (new \ReflectionProperty(OpenTelemetryBundle::class, 'sdkAutoloaded'))->setValue(null, false);
 
         foreach ([Variables::OTEL_EXPORTER_OTLP_HEADERS, Variables::OTEL_RESOURCE_ATTRIBUTES, Variables::OTEL_PHP_AUTOLOAD_ENABLED, Variables::OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE] as $variable) {
             unset($_SERVER[$variable]);

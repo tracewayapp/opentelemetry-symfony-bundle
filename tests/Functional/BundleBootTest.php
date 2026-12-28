@@ -14,7 +14,7 @@ use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
-use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -41,6 +41,9 @@ use Traceway\OpenTelemetryBundle\Tracing;
 use Traceway\OpenTelemetryBundle\TracingInterface;
 use Traceway\OpenTelemetryBundle\XRay\XRayBootstrapper;
 
+// PHP keeps each compiled Symfony container class loaded until its process exits.
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class BundleBootTest extends TestCase
 {
     private ?OpenTelemetryTestKernel $kernel = null;
@@ -81,8 +84,6 @@ final class BundleBootTest extends TestCase
         self::assertInstanceOf(OpenTelemetryMiddleware::class, $container->get(OpenTelemetryMiddleware::class));
     }
 
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
     public function testExportedLogsHaveTheirPlaceholdersFilledIn(): void
     {
         $exporter = new InMemoryExporter();
@@ -646,8 +647,6 @@ final class BundleBootTest extends TestCase
         );
     }
 
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
     public function testOwnSpanProcessorsAndSamplerAreUsed(): void
     {
         $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';
@@ -666,8 +665,6 @@ final class BundleBootTest extends TestCase
         }
     }
 
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
     public function testPolicyServicesAreResolvedByTheCompiledContainer(): void
     {
         $_SERVER['OTEL_PHP_AUTOLOAD_ENABLED'] = 'true';

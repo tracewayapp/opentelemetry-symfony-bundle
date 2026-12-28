@@ -13,9 +13,10 @@ use Traceway\OpenTelemetryBundle\Util\Utf8;
  */
 final class SqlSummary
 {
+    public const MAX_CACHED_SQL_LENGTH = 8192;
+
     private const MAX_LENGTH = 255;
     private const MAX_CACHED = 256;
-    private const MAX_CACHED_SQL_LENGTH = 8192;
 
     /** Every quantifier is possessive and every quote may stay open, so matching is linear and nothing after a broken quote is taken for SQL. */
     private const STRING = "'(?:[^']++|'')*+(?:'|\\z)";

@@ -57,7 +57,9 @@ final class OpenSpan
         private readonly ?self $parent,
         private readonly ?string $abandonedMessage,
     ) {
-        $this->fiber = self::currentFiber();
+        /** @var \Fiber<mixed, mixed, mixed, mixed>|null $fiber */
+        $fiber = \Fiber::getCurrent();
+        $this->fiber = null === $fiber ? null : \WeakReference::create($fiber);
     }
 
     /**
@@ -71,7 +73,8 @@ final class OpenSpan
             self::initialize();
         }
         $open = new self($span, spl_object_id($owner), $parent->get(self::$key), $abandonedMessage);
-        $open->attach($context ?? $span->storeInContext($parent));
+        $open->context = ($context ?? $span->storeInContext($parent))->with(self::$key, $open);
+        $open->scope = $open->context->activate();
 
         self::$open[spl_object_id($open)] = $open;
 
@@ -110,7 +113,8 @@ final class OpenSpan
     public function resume(ContextInterface $context): void
     {
         if (null === $this->scope) {
-            $this->attach($context);
+            $this->context = $context->with(self::$key, $this);
+            $this->scope = $this->context->activate();
         }
     }
 
@@ -133,7 +137,7 @@ final class OpenSpan
     /** Closes the spans opened inside this one that can only still be active because an exception skipped their end. */
     public function closeAbandoned(?\Throwable $cause = null): void
     {
-        if (null !== $this->scope) {
+        if (null !== $this->scope && array_key_last(self::$open) !== spl_object_id($this)) {
             $this->closeInside(true, $cause);
         }
     }
@@ -185,31 +189,17 @@ final class OpenSpan
         }
     }
 
-    private function attach(ContextInterface $context): void
-    {
-        $this->context = $context->with(self::$key, $this);
-        $this->scope = $this->context->activate();
-    }
-
     /** Scopes the application left attached inside this one, mostly because an exception skipped their detach(). */
     private function detachForeignScopes(): void
     {
-        if (self::currentFiber() !== $this->fiber) {
+        $fiber = \Fiber::getCurrent();
+        if (null === $fiber ? null !== $this->fiber : $this->fiber?->get() !== $fiber) {
             return;
         }
 
         while (null !== ($top = Context::storage()->scope()) && $top->context() !== $this->context && $top->context()->get(self::$key) === $this) {
             $top->detach();
         }
-    }
-
-    /** @return \WeakReference<\Fiber<mixed, mixed, mixed, mixed>>|null the same instance for the same fiber */
-    private static function currentFiber(): ?\WeakReference
-    {
-        /** @var \Fiber<mixed, mixed, mixed, mixed>|null $fiber */
-        $fiber = \Fiber::getCurrent();
-
-        return null === $fiber ? null : \WeakReference::create($fiber);
     }
 
     private function closeInside(bool $abandonedOnly, ?\Throwable $cause = null): void

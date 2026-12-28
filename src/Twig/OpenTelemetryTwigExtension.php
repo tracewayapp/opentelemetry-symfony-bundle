@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Twig;
 
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\Context\Context;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\FiberContext;
@@ -65,16 +64,16 @@ final class OpenTelemetryTwigExtension extends AbstractExtension implements Rese
     /** @internal Called by compiled Twig templates. */
     public function startTemplate(string $template): ?OpenSpan
     {
-        if (!$this->active || ([] !== $this->excludedTemplates && $this->isExcluded($template)) || FiberContext::isUnbound()) {
+        if (!$this->active || ([] !== $this->excludedTemplates && $this->isExcluded($template)) || (null !== \Fiber::getCurrent() && FiberContext::isUnbound())) {
             return null;
         }
 
         $parent = Context::getCurrent();
-        if (SampledOut::is(Span::fromContext($parent)) || (null !== $this->switch && !SwitchDecision::allows($this->switch, 'twig', 'render'))) {
+        if (SampledOut::skipChild($parent) || (null !== $this->switch && !SwitchDecision::allows($this->switch, 'twig', 'render'))) {
             return null;
         }
 
-        if (!($tracer = $this->getTracer())->isEnabled()) {
+        if (!($tracer = $this->tracer ?? $this->getTracer())->isEnabled()) {
             return null;
         }
 

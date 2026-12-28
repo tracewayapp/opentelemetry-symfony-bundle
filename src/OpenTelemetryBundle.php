@@ -24,6 +24,7 @@ use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\MessengerMiddlewar
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\Psr18ClientTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\RateLimiterTracingPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\RedisTracingPass;
+use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\SpanCustomizationPass;
 use Traceway\OpenTelemetryBundle\DependencyInjection\Compiler\UserIdPass;
 use Traceway\OpenTelemetryBundle\Exporter\OutageAwareTransportFactory;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
@@ -99,6 +100,7 @@ final class OpenTelemetryBundle extends Bundle
         $container->addCompilerPass(new MessengerMiddlewarePass(), priority: 10);
         $container->addCompilerPass(new UserIdPass());
         $container->addCompilerPass(new AiInstrumentationPass());
+        $container->addCompilerPass(new SpanCustomizationPass(), PassConfig::TYPE_BEFORE_REMOVING);
         $container->addCompilerPass(new InstrumentationReportPass(), PassConfig::TYPE_BEFORE_REMOVING);
     }
 

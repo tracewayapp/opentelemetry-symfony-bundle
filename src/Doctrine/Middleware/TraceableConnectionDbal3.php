@@ -12,7 +12,7 @@ use Doctrine\DBAL\Driver\Statement;
 final class TraceableConnectionDbal3 extends AbstractConnectionMiddleware
 {
     public function __construct(
-        Connection $connection,
+        private readonly Connection $connection,
         private readonly StatementTracer $tracer,
     ) {
         parent::__construct($connection);
@@ -21,7 +21,7 @@ final class TraceableConnectionDbal3 extends AbstractConnectionMiddleware
     public function prepare(string $sql): Statement
     {
         return new TraceableStatementDbal3(
-            $this->tracer->onlyFailure('prepare', $sql, fn (string $statement): Statement => parent::prepare($statement)),
+            $this->tracer->onlyFailure('prepare', $sql, fn (string $statement): Statement => $this->connection->prepare($statement)),
             $this->tracer,
             $sql,
         );
@@ -29,34 +29,34 @@ final class TraceableConnectionDbal3 extends AbstractConnectionMiddleware
 
     public function query(string $sql): Result
     {
-        if (!$this->tracer->shouldTrace('query')) {
-            return parent::query($sql);
+        if (null === $parent = $this->tracer->parentContext('query')) {
+            return $this->connection->query($sql);
         }
 
-        return $this->tracer->traceStatement($sql, fn (): Result => parent::query($this->tracer->withContext($sql)));
+        return $this->tracer->traceStatement($sql, fn (): Result => $this->connection->query($this->tracer->withContext($sql)), $parent);
     }
 
     public function exec(string $sql): int
     {
-        if (!$this->tracer->shouldTrace('exec')) {
-            return (int) parent::exec($sql);
+        if (null === $parent = $this->tracer->parentContext('exec')) {
+            return (int) $this->connection->exec($sql);
         }
 
-        return (int) $this->tracer->traceStatement($sql, fn () => parent::exec($this->tracer->withContext($sql)));
+        return (int) $this->tracer->traceStatement($sql, fn () => $this->connection->exec($this->tracer->withContext($sql)), $parent);
     }
 
     public function beginTransaction(): bool
     {
-        return (bool) $this->tracer->transaction('BEGIN', fn () => parent::beginTransaction());
+        return (bool) $this->tracer->transaction('BEGIN', fn () => $this->connection->beginTransaction());
     }
 
     public function commit(): bool
     {
-        return (bool) $this->tracer->transaction('COMMIT', fn () => parent::commit());
+        return (bool) $this->tracer->transaction('COMMIT', fn () => $this->connection->commit());
     }
 
     public function rollBack(): bool
     {
-        return (bool) $this->tracer->transaction('ROLLBACK', fn () => parent::rollBack());
+        return (bool) $this->tracer->transaction('ROLLBACK', fn () => $this->connection->rollBack());
     }
 }

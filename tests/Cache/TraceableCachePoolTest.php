@@ -890,6 +890,22 @@ final class TraceableCachePoolTest extends TestCase
         self::assertSame(2, $this->exporter->getSpans()[0]->getAttributes()->get('traceway.cache.hits'));
     }
 
+    public function testNestedReadsKeepSeparateHitFlagsAndReleaseTheCallback(): void
+    {
+        $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app');
+        $pool->get('inner', static fn (): int => 42);
+        $load = static fn (): int => $pool->get('inner', static fn (): int => 0);
+        $weak = \WeakReference::create($load);
+        self::assertSame(42, $pool->get('outer', $load));
+        unset($load);
+        self::assertNull($weak->get());
+
+        [, $inner, $outer] = $this->exporter->getSpans();
+        self::assertTrue($inner->getAttributes()->get('cache.hit'));
+        self::assertFalse($outer->getAttributes()->get('cache.hit'));
+        self::assertSame($outer->getSpanId(), $inner->getParentSpanId());
+    }
+
     public function testWhatAMissRunsIsBelowTheCacheSpan(): void
     {
         $pool = new TraceableCachePool(new ArrayAdapter(), 'test', 'cache.app');

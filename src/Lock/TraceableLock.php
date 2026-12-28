@@ -5,13 +5,11 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Lock;
 
 use OpenTelemetry\API\Common\Time\Clock;
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Symfony\Component\Lock\SharedLockInterface;
 use Traceway\OpenTelemetryBundle\FiberContext;
-use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 
@@ -43,8 +41,7 @@ final class TraceableLock implements SharedLockInterface
         }
 
         $context = Context::getCurrent();
-        $parent = Span::fromContext($context);
-        if (!$parent->getContext()->isValid() || SampledOut::is($parent) || LongRunningCommandSpan::isCurrent($context)) {
+        if (SampledOut::skipChild($context, true)) {
             return $read ? $this->inner->acquireRead($blocking) : $this->inner->acquire($blocking);
         }
 

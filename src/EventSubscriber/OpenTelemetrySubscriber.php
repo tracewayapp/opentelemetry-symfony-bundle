@@ -59,6 +59,12 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     /** @var string[] */
     private readonly array $excludedPaths;
 
+    /** @var list<string> */
+    private readonly array $capturedRequestHeaders;
+
+    /** @var list<string> */
+    private readonly array $capturedResponseHeaders;
+
     private readonly RouteTemplateResolver $routeTemplateResolver;
     private readonly HeaderBagGetter $headerGetter;
 
@@ -81,12 +87,14 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         private readonly int $errorStatusThreshold = 500,
         ?RouteTemplateResolver $routeTemplateResolver = null,
         private readonly int $recordExceptionMinStatus = 0,
-        private readonly array $capturedRequestHeaders = [],
-        private readonly array $capturedResponseHeaders = [],
+        array $capturedRequestHeaders = [],
+        array $capturedResponseHeaders = [],
         private readonly ?SpanCustomization $customization = null,
         private readonly ?Baggage $baggage = null,
     ) {
         $this->excludedPaths = array_values($excludedPaths);
+        $this->capturedRequestHeaders = array_values($capturedRequestHeaders);
+        $this->capturedResponseHeaders = array_values($capturedResponseHeaders);
         $this->requestData = new \WeakMap();
         $this->routeTemplateResolver = $routeTemplateResolver ?? new RouteTemplateResolver();
         $this->headerGetter = new HeaderBagGetter();
@@ -129,8 +137,9 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         $main = $event->isMainRequest();
+        $current = Context::getCurrent();
         // Without a traced main request (excluded path, rejected host) a sub-request would become a trace of its own.
-        if (!$main && !Span::getCurrent()->getContext()->isValid()) {
+        if (!$main && !Span::fromContext($current)->getContext()->isValid()) {
             return;
         }
 
@@ -141,11 +150,10 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             ->setSpanKind($main ? SpanKind::KIND_SERVER : SpanKind::KIND_INTERNAL)
             ->setAttributes($this->requestAttributes($request, $method, $normalized));
 
-        $parentContext = $current = Context::getCurrent();
-
+        $parentContext = $current;
         if ($main) {
-            $parentContext = $this->baggage?->extract($request->headers, $parentContext)
-                ?? Globals::propagator()->extract($request->headers, $this->headerGetter);
+            $parentContext = $this->baggage?->extract($request->headers, $current)
+                ?? Globals::propagator()->extract($request->headers, $this->headerGetter, $current);
 
             $requestTime = $request->server->get('REQUEST_TIME_FLOAT');
             if (null !== $requestTime && is_numeric($requestTime)) {
@@ -155,9 +163,11 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         $span = $spanBuilder->setParent($parentContext)->startSpan();
 
-        $distributedTraceId = $request->headers->get('traceway-trace-id');
-        if (null !== $distributedTraceId && '' !== $distributedTraceId) {
-            $span->setAttribute('traceway.distributed_trace_id', Utf8::scrub($distributedTraceId));
+        if ($span->isRecording()) {
+            $distributedTraceId = $request->headers->get('traceway-trace-id');
+            if (null !== $distributedTraceId && '' !== $distributedTraceId) {
+                $span->setAttribute('traceway.distributed_trace_id', Utf8::scrub($distributedTraceId));
+            }
         }
 
         $context = $span->storeInContext($parentContext);
@@ -182,6 +192,10 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         $route = $this->routeTemplateResolver->resolve($request);
+        if (null === $route && null === $this->customization) {
+            return;
+        }
+
         $name = HttpMethodResolver::spanNameMethod($request->getMethod());
         if (null !== $route) {
             $name .= ' '.$route;
@@ -222,8 +236,14 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
     public function onResponse(ResponseEvent $event): void
     {
+        $request = $event->getRequest();
+        $data = $this->requestData[$request] ?? null;
+        if (null === $data) {
+            return;
+        }
+
         $response = $event->getResponse();
-        $isRecorded = $this->applyResponse($event->getRequest(), $response);
+        $isRecorded = $this->applyResponse($data, $request, $response);
 
         if (!$event->isMainRequest()) {
             return;
@@ -231,7 +251,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
 
         // Also when the request is not sampled: without its context, every span of the callback would start a trace.
         if ($response instanceof StreamedResponse) {
-            $this->traceStream($event->getRequest(), $response);
+            $this->traceStream($data, $response);
         }
         if ($isRecorded) {
             Globals::responsePropagator()->inject($response, ResponsePropagationSetter::instance(), Context::getCurrent());
@@ -239,10 +259,9 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     }
 
     /** The callback runs after the kernel detached the request scope, while the response is being sent. */
-    private function traceStream(Request $request, StreamedResponse $response): void
+    private function traceStream(RequestSpan $data, StreamedResponse $response): void
     {
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data || null === $callback = $response->getCallback()) {
+        if (null === $callback = $response->getCallback()) {
             return;
         }
 
@@ -282,14 +301,15 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
     /**
      * Records the response on the request's span once. Returns false when there is no recording span.
      */
-    private function applyResponse(Request $request, Response $response): bool
+    private function applyResponse(RequestSpan $data, Request $request, Response $response): bool
     {
-        $data = $this->requestData[$request] ?? null;
-        if (null === $data || !$data->open->span->isRecording()) {
+        $span = $data->open->span;
+        if (!$span->isRecording()) {
+            $data->responded = true;
+
             return false;
         }
 
-        $span = $data->open->span;
         $exception = $data->open->failure;
         $data->open->failure = null;
         // An error page for what failed after the response was sent is one the client never saw.
@@ -311,14 +331,13 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             }
 
             if ([] !== $this->capturedResponseHeaders) {
-                $span->setAttributes(CapturedHeaders::attributes(CapturedHeaders::RESPONSE, array_values($this->capturedResponseHeaders), static fn (string $name): array => CapturedHeaders::fromArray($response->headers->all(), $name)));
+                $headers = $response->headers->all();
+                $span->setAttributes(CapturedHeaders::attributes(CapturedHeaders::RESPONSE, $this->capturedResponseHeaders, static fn (string $name): array => CapturedHeaders::fromArray($headers, $name)));
             }
         }
 
         // The error page is rendered by a sub-request of its own, which succeeded when it returns a 500.
-        $isErrorPage = $request->attributes->get('exception') instanceof \Throwable;
-
-        if ($statusCode >= $this->errorStatusThreshold && !$isErrorPage) {
+        if ($statusCode >= $this->errorStatusThreshold && !$request->attributes->get('exception') instanceof \Throwable) {
             if ($exception instanceof \Throwable) {
                 SpanFailure::mark($span, $exception);
             } else {
@@ -393,7 +412,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
             return;
         }
         if (!$data->responded) {
-            $this->applyResponse($request, $event->getResponse());
+            $this->applyResponse($data, $request, $event->getResponse());
         }
 
         $data->open->end($data->open->endTimestamp);
@@ -459,8 +478,7 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         // The direct TCP peer, distinct from the proxy-resolved client.address.
-        $peerAddress = $request->server->get('REMOTE_ADDR');
-        if ($this->recordClientIp && \is_string($peerAddress) && '' !== $peerAddress) {
+        if ($this->recordClientIp && \is_string($peerAddress = $request->server->get('REMOTE_ADDR')) && '' !== $peerAddress) {
             $attributes[NetworkAttributes::NETWORK_PEER_ADDRESS] = $peerAddress;
 
             $peerPort = $request->server->get('REMOTE_PORT');
@@ -482,7 +500,8 @@ final class OpenTelemetrySubscriber implements EventSubscriberInterface, ResetIn
         }
 
         if ([] !== $this->capturedRequestHeaders) {
-            $attributes += CapturedHeaders::attributes(CapturedHeaders::REQUEST, array_values($this->capturedRequestHeaders), static fn (string $name): array => CapturedHeaders::fromArray($request->headers->all(), $name));
+            $headers = $request->headers->all();
+            $attributes += CapturedHeaders::attributes(CapturedHeaders::REQUEST, $this->capturedRequestHeaders, static fn (string $name): array => CapturedHeaders::fromArray($headers, $name));
         }
 
         return $attributes;

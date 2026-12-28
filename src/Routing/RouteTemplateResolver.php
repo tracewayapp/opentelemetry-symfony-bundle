@@ -35,8 +35,13 @@ final class RouteTemplateResolver implements ResetInterface
     public function resolve(Request $request): ?string
     {
         $template = $this->template($request);
+        if (null === $template) {
+            return null;
+        }
 
-        return null === $template ? null : rawurldecode($request->getBasePath()).$template;
+        $basePath = $request->getBasePath();
+
+        return '' === $basePath ? $template : rawurldecode($basePath).$template;
     }
 
     private function template(Request $request): ?string
@@ -46,12 +51,15 @@ final class RouteTemplateResolver implements ResetInterface
             return null;
         }
 
-        $warmedTemplates = $this->getWarmedTemplates();
-        $locale = $request->attributes->get('_locale');
+        $warmedTemplates = $this->warmedTemplates ??= $this->loadTemplates();
+        if (isset($warmedTemplates[$routeName])) {
+            return $warmedTemplates[$routeName];
+        }
 
         // A localized route matches under its base name but is dumped as <name>.<locale>.
-        return $warmedTemplates[$routeName]
-            ?? (\is_string($locale) ? $warmedTemplates[$routeName.'.'.$locale] ?? null : null)
+        $locale = $request->attributes->get('_locale');
+
+        return (\is_string($locale) ? $warmedTemplates[$routeName.'.'.$locale] ?? null : null)
             ?? $this->fromRouter($routeName)
             ?? $this->synthesize($request);
     }
@@ -72,12 +80,8 @@ final class RouteTemplateResolver implements ResetInterface
     /**
      * @return array<string, string>
      */
-    private function getWarmedTemplates(): array
+    private function loadTemplates(): array
     {
-        if (null !== $this->warmedTemplates) {
-            return $this->warmedTemplates;
-        }
-
         // The warmer writes to the build dir when the kernel separates them.
         foreach ([$this->buildDir, $this->cacheDir] as $dir) {
             if (null === $dir) {
@@ -93,11 +97,11 @@ final class RouteTemplateResolver implements ResetInterface
             $warmedTemplates = RouteTemplateCacheFile::load($dir);
 
             if (null !== $warmedTemplates) {
-                return $this->warmedTemplates = $warmedTemplates;
+                return $warmedTemplates;
             }
         }
 
-        return $this->warmedTemplates = [];
+        return [];
     }
 
     /**
@@ -129,14 +133,13 @@ final class RouteTemplateResolver implements ResetInterface
 
     private function synthesize(Request $request): ?string
     {
-        $path = $request->getPathInfo();
         $routeParams = $request->attributes->get('_route_params');
 
         if (!\is_array($routeParams) || [] === $routeParams) {
             return null;
         }
 
-        $segments = explode('/', $path);
+        $segments = explode('/', $request->getPathInfo());
         $replaced = false;
 
         foreach ($routeParams as $name => $value) {
@@ -144,12 +147,10 @@ final class RouteTemplateResolver implements ResetInterface
                 continue;
             }
 
-            foreach ($segments as $i => $segment) {
-                if ($segment === (string) $value) {
-                    $segments[$i] = '{'.$name.'}';
-                    $replaced = true;
-                    break;
-                }
+            $i = array_search((string) $value, $segments, true);
+            if (false !== $i) {
+                $segments[$i] = '{'.$name.'}';
+                $replaced = true;
             }
         }
 

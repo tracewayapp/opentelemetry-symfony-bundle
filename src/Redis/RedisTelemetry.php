@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Redis;
 
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
@@ -13,7 +12,6 @@ use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
 use Predis\Command\CommandInterface;
 use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
-use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
@@ -50,8 +48,7 @@ final class RedisTelemetry
             }
 
             $context = Context::getCurrent();
-            $parent = Span::fromContext($context);
-            if (!$parent->getContext()->isValid() || SampledOut::is($parent) || LongRunningCommandSpan::isCurrent($context) || !$this->isEnabled()) {
+            if (SampledOut::skipChild($context, true) || !($tracer = $this->tracer ?? $this->getTracer())->isEnabled()) {
                 return null;
             }
 
@@ -61,13 +58,14 @@ final class RedisTelemetry
                 $operation = '_OTHER';
             }
 
-            $span = $this->getTracer()->spanBuilder($operation)
+            $span = $tracer->spanBuilder($operation)
+                ->setParent($context)
                 ->setSpanKind(SpanKind::KIND_CLIENT)
                 ->setAttribute(DbAttributes::DB_SYSTEM_NAME, 'redis')
                 ->setAttribute(DbAttributes::DB_OPERATION_NAME, $operation)
                 ->startSpan();
 
-            return OpenSpan::activate($this, $span);
+            return OpenSpan::activate($this, $span, parent: $context);
         } catch (\Throwable) {
             Health::record('redis.start.failure');
 

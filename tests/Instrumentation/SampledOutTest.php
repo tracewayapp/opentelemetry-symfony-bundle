@@ -8,6 +8,10 @@ use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\DriverManager;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\Configurator;
+use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\SpanContext;
+use OpenTelemetry\API\Trace\TraceFlags;
+use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Trace\Sampler\ParentBased;
@@ -19,6 +23,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Traceway\OpenTelemetryBundle\Cache\TraceableCachePool;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableMiddleware;
+use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Tracing;
 use Traceway\OpenTelemetryBundle\Twig\OpenTelemetryTwigExtension;
 use Twig\Environment;
@@ -28,7 +33,39 @@ final class SampledOutTest extends TestCase
 {
     protected function tearDown(): void
     {
+        SampledOut::expectOwnSampler(false);
         Globals::reset();
+    }
+
+    public function testLocalDropIsWeakAndDoesNotAffectAnotherContext(): void
+    {
+        $trace = str_repeat('1', 32);
+        $span = str_repeat('2', 16);
+        $root = Context::getRoot();
+        $dropped = Span::wrap(SpanContext::create($trace, $span))->storeInContext($root);
+        $weak = \WeakReference::create($dropped);
+        self::assertTrue(SampledOut::skipChild($dropped));
+        self::assertTrue(SampledOut::skipChild($dropped, true));
+
+        $remote = Span::wrap(SpanContext::createFromRemoteParent($trace, $span))->storeInContext($root);
+        $sampled = Span::wrap(SpanContext::create($trace, $span, TraceFlags::SAMPLED))->storeInContext($root);
+        self::assertFalse(SampledOut::skipChild($remote, true));
+        self::assertFalse(SampledOut::skipChild($sampled, true));
+        self::assertFalse(SampledOut::skipChild($root));
+        self::assertTrue(SampledOut::skipChild($root, true));
+        unset($dropped);
+        self::assertNull($weak->get());
+    }
+
+    public function testCustomSamplerCanOverrideAPreviousDropInTheSameContext(): void
+    {
+        $parent = Span::wrap(SpanContext::create(str_repeat('a', 32), str_repeat('b', 16)));
+        $context = $parent->storeInContext(Context::getRoot());
+        self::assertTrue(SampledOut::skipChild($context));
+        SampledOut::expectOwnSampler(true);
+        self::assertFalse(SampledOut::skipChild($context));
+        SampledOut::expectOwnSampler(false);
+        self::assertTrue(SampledOut::skipChild($context));
     }
 
     #[RequiresPhpExtension('pdo_sqlite')]

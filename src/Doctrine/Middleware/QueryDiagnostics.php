@@ -22,7 +22,7 @@ final class QueryDiagnostics
         $this->profiles = new \WeakMap();
     }
 
-    public function record(string $sql, string $system, ?string $database, int $nanoseconds): ?int
+    public function record(string $sql, string $system, ?string $database, int $nanoseconds, ?PreparedQuery $prepared = null): ?int
     {
         try {
             $span = MainSpan::current();
@@ -33,7 +33,7 @@ final class QueryDiagnostics
                 $this->repeatThreshold, $this->slowQueryMs, $this->maxPatterns, $this->maxEvents,
             );
 
-            return $profile->record($span, $sql, $system, $database, $nanoseconds);
+            return $profile->record($span, $sql, $system, $database, $nanoseconds, $prepared);
         } catch (\Throwable) {
             // Diagnostics must not mask a database exception or change a successful result.
             return null;

@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 
 use OpenTelemetry\API\Common\Time\Clock;
-use OpenTelemetry\API\Trace\Span;
-use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\FiberContext;
-use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
 use Traceway\OpenTelemetryBundle\Instrumentation\SwitchDecision;
@@ -44,9 +42,9 @@ final class StatementTracer
      *
      * @return T
      */
-    public function traceStatement(string $sql, \Closure $op): mixed
+    public function traceStatement(string $sql, \Closure $op, ?ContextInterface $parent = null, ?PreparedQuery $prepared = null): mixed
     {
-        return $this->trace($sql, $op, MainSpanTotals::current());
+        return $this->trace($sql, $op, MainSpanTotals::current($parent), $parent, $prepared);
     }
 
     /**
@@ -107,7 +105,7 @@ final class StatementTracer
      *
      * @return T
      */
-    private function trace(string $sql, \Closure $op, ?MainSpanTotals $totals = null): mixed
+    private function trace(string $sql, \Closure $op, ?MainSpanTotals $totals = null, ?ContextInterface $parent = null, ?PreparedQuery $prepared = null): mixed
     {
         $clock = Clock::getDefault();
         $start = $clock->now();
@@ -125,23 +123,36 @@ final class StatementTracer
             $pattern = null;
             if (null !== $totals) {
                 Capture::current()?->statement($sql, $this->dbSystem, $duration);
-                $pattern = $this->options->diagnostics?->record($sql, $this->dbSystem, $this->dbName, $duration);
+                $pattern = $this->options->diagnostics?->record($sql, $this->dbSystem, $this->dbName, $duration, $prepared);
                 ++$totals->queries;
                 $totals->queryNanoseconds += $duration;
             }
             if (null !== $failure || $duration >= $this->options->minDurationMs * 1_000_000) {
-                $this->record($sql, $start, $end, $failure, $pattern);
+                $this->record($sql, $start, $end, $failure, $pattern, $parent, $prepared);
             }
         }
     }
 
-    private function record(string $sql, int $start, int $end, ?\Throwable $failure, ?int $pattern): void
+    private function record(string $sql, int $start, int $end, ?\Throwable $failure, ?int $pattern, ?ContextInterface $parent = null, ?PreparedQuery $prepared = null): void
     {
         if (false === $this->options->spanBudget?->tryAcquire()) {
             return;
         }
 
-        $span = $this->startSpan($sql, $start);
+        $span = DbSpanBuilder::startSpan(
+            $this->tracer ?? $this->getTracer(),
+            $sql,
+            $this->options->recordStatements,
+            $this->dbSystem,
+            $this->dbName,
+            $this->serverAddress,
+            $this->serverPort,
+            $this->options->sanitizeStatements,
+            $start,
+            $this->options->maxStatementLength,
+            $parent,
+            $prepared,
+        );
         if (null !== $pattern) {
             $span->setAttribute('traceway.db.query.pattern', $pattern);
         }
@@ -151,35 +162,22 @@ final class StatementTracer
         $span->end($end);
     }
 
-    private function startSpan(string $sql, int $startTimestamp): SpanInterface
-    {
-        return DbSpanBuilder::startSpan(
-            $this->getTracer(),
-            $sql,
-            $this->options->recordStatements,
-            $this->dbSystem,
-            $this->dbName,
-            $this->serverAddress,
-            $this->serverPort,
-            $this->options->sanitizeStatements,
-            $startTimestamp,
-            $this->options->maxStatementLength,
-        );
-    }
-
-    /** Check before allocating a closure for a query or prepared statement. */
     public function shouldTrace(string $operation = 'query'): bool
     {
-        if (FiberContext::isUnbound()) {
-            return false;
+        return null !== $this->parentContext($operation);
+    }
+
+    /** Resolve the parent once for sampling, request totals and span creation. */
+    public function parentContext(string $operation): ?ContextInterface
+    {
+        if (null !== \Fiber::getCurrent() && FiberContext::isUnbound()) {
+            return null;
         }
 
         $context = Context::getCurrent();
-        $parent = Span::fromContext($context);
 
-        return !SampledOut::is($parent)
-            && (!$this->options->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)))
+        return !SampledOut::skipChild($context, $this->options->onlyWithParent)
             && (null === $this->options->switch || SwitchDecision::allows($this->options->switch, 'doctrine', strtolower($operation)))
-            && $this->isEnabled();
+            && ($this->tracer ?? $this->getTracer())->isEnabled() ? $context : null;
     }
 }

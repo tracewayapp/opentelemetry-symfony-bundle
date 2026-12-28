@@ -65,13 +65,24 @@ final class RouteTemplateCacheFile
             return null;
         }
 
-        $map = [];
+        self::filterTemplates($routeTemplates);
+
+        return $routeTemplates;
+    }
+
+    /**
+     * Keep the array shared with OPcache. A valid dump needs no private copy.
+     *
+     * @param array<mixed> $routeTemplates
+     *
+     * @phpstan-assert array<string, string> $routeTemplates
+     */
+    private static function filterTemplates(array &$routeTemplates): void
+    {
         foreach ($routeTemplates as $name => $template) {
-            if (\is_string($name) && \is_string($template)) {
-                $map[$name] = $template;
+            if (!\is_string($name) || !\is_string($template)) {
+                unset($routeTemplates[$name]);
             }
         }
-
-        return $map;
     }
 }

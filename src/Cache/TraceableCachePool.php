@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Cache;
 
 use OpenTelemetry\API\Common\Time\Clock;
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
@@ -15,12 +14,10 @@ use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Cache\PruneableInterface;
 use Symfony\Contracts\Cache\CacheInterface;
-use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\FiberContext;
 use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
-use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
@@ -83,19 +80,14 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             return $this->pool->get($key, $callback, $beta, $metadata);
         }
 
-        $hit = true;
-        $wrappedCallback = static function (ItemInterface $item, bool &$save) use ($callback, &$hit): mixed {
-            $hit = false;
-
-            return $callback($item, $save);
-        };
+        $loader = new CacheLoader($callback);
         if ($this->builtIn) {
             // Most hits finish below the threshold. Build attributes only for a span we will emit.
             if ($this->minDurationMs > 0 && !Capture::current()?->cache) {
                 $clock = Clock::getDefault();
                 $start = $clock->now();
                 try {
-                    $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                    $result = $this->pool->get($key, $loader, $beta, $metadata);
                 } catch (\Throwable $e) {
                     $this->recordTimed('cache.get', $this->keyAttributes($key), $start, $clock->now(), $e);
 
@@ -103,9 +95,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
                 }
 
                 $end = $clock->now();
-                self::countHit($hit, $parent);
-                if ((!$hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
-                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $hit], $start, $end);
+                self::countHit($loader->hit, $parent);
+                if ((!$loader->hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $loader->hit], $start, $end);
                 }
 
                 return $result;
@@ -118,9 +110,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
                 ->startSpan();
             $open = OpenSpan::activate($this, $span, parent: $parent);
             try {
-                $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
-                self::countHit($hit, $parent);
-                $span->setAttribute('cache.hit', $hit);
+                $result = $this->pool->get($key, $loader, $beta, $metadata);
+                self::countHit($loader->hit, $parent);
+                $span->setAttribute('cache.hit', $loader->hit);
 
                 return $result;
             } catch (\Throwable $e) {
@@ -133,11 +125,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         }
         $pool = $this->pool;
 
-        return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
-            return $pool->get($key, $wrappedCallback, $beta, $metadata);
-        }, static function () use (&$hit): array {
-            return self::hit($hit);
-        });
+        return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $loader, $beta, &$metadata): mixed {
+            return $pool->get($key, $loader, $beta, $metadata);
+        }, static fn (): array => self::hit($loader->hit));
     }
 
     public function delete(string $key): bool
@@ -370,14 +360,12 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     private function enabledContext(): ?ContextInterface
     {
-        if (FiberContext::isUnbound()) {
+        if (null !== \Fiber::getCurrent() && FiberContext::isUnbound()) {
             return null;
         }
 
         $context = Context::getCurrent();
-        $parent = Span::fromContext($context);
-
-        if (SampledOut::is($parent) || ($this->onlyWithParent && (!$parent->getContext()->isValid() || LongRunningCommandSpan::isCurrent($context)))) {
+        if (SampledOut::skipChild($context, $this->onlyWithParent)) {
             return null;
         }
 

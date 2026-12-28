@@ -10,6 +10,7 @@ use OpenTelemetry\API\Trace\SpanBuilderInterface;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\TracerInterface;
+use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
 use Traceway\OpenTelemetryBundle\Util\Redaction;
@@ -33,8 +34,9 @@ final class DbSpanBuilder
         ?int $serverPort,
         bool $sanitizeStatements = false,
         int $maxStatementLength = 0,
+        ?PreparedQuery $prepared = null,
     ): SpanBuilderInterface {
-        $summary = SqlSummary::of($sql, $dbSystem);
+        $summary = null === $prepared ? SqlSummary::of($sql, $dbSystem) : ($prepared->summary ??= SqlSummary::of($sql, $dbSystem));
         $spanName = $summary->name($dbName, $dbSystem);
 
         $builder = $tracer->spanBuilder($spanName)
@@ -59,7 +61,12 @@ final class DbSpanBuilder
         }
 
         if ($recordStatements) {
-            $text = Redaction::sql($sql, $dbSystem, $sanitizeStatements);
+            if ($sanitizeStatements && null !== $prepared) {
+                // The application may change its redacted fields between executions.
+                $text = Redaction::sensitive('db.query.text') ? Redaction::MASK : ($prepared->masked ??= SqlSummary::maskLiterals($sql, $dbSystem));
+            } else {
+                $text = Redaction::sql($sql, $dbSystem, $sanitizeStatements);
+            }
             // A bulk INSERT or a long IN list would otherwise be megabytes on one span.
             $builder->setAttribute(DbAttributes::DB_QUERY_TEXT, $maxStatementLength > 0 && \strlen($text) > $maxStatementLength ? Utf8::cut($text, $maxStatementLength).'…' : Utf8::scrub($text));
         }
@@ -86,9 +93,14 @@ final class DbSpanBuilder
         bool $sanitizeStatements = false,
         ?int $startTimestamp = null,
         int $maxStatementLength = 0,
+        ?ContextInterface $parent = null,
+        ?PreparedQuery $prepared = null,
     ): SpanInterface {
         try {
-            $builder = self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort, $sanitizeStatements, $maxStatementLength);
+            $builder = self::create($tracer, $sql, $recordStatements, $dbSystem, $dbName, $serverAddress, $serverPort, $sanitizeStatements, $maxStatementLength, $prepared);
+            if (null !== $parent) {
+                $builder->setParent($parent);
+            }
             if (null !== $startTimestamp) {
                 $builder->setStartTimestamp($startTimestamp);
             }

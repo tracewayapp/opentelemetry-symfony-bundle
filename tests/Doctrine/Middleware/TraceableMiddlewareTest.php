@@ -20,6 +20,7 @@ use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 
 final class TraceableMiddlewareTest extends TestCase
 {
@@ -267,6 +268,37 @@ final class TraceableMiddlewareTest extends TestCase
         $this->setUpOTel();
         $statement->execute();
         self::assertCount(1, $this->exporter->getSpans());
+    }
+
+    public function testRepeatedExecutionReusesOnlySqlMetadataBetweenRequests(): void
+    {
+        $connection = $this->connect(new TraceableMiddleware(
+            sanitizeStatements: true,
+            diagnostics: new QueryDiagnostics(repeatThreshold: 2),
+        ));
+        $statement = $connection->prepare("SELECT * FROM items WHERE id = ? AND label = 'private'");
+        try {
+            foreach ([false, true, false] as $redacted) {
+                Redaction::configure($redacted ? ['db.query.text'] : []);
+                $this->inRequest(static function () use ($statement, &$weak): void {
+                    $weak = \WeakReference::create(MainSpan::current());
+                    $statement->execute();
+                    $statement->execute();
+                });
+                [$first, $second, $request] = $this->exporter->getStorage()->exchangeArray([]);
+                self::assertSame(2, $request->getAttributes()->get('traceway.db.query.max_repeat_count'));
+                self::assertSame(1, $request->getAttributes()->get('traceway.db.query.repeated_patterns'));
+                foreach ([$first, $second] as $query) {
+                    self::assertSame($request->getSpanId(), $query->getParentSpanId());
+                    self::assertSame(1, $query->getAttributes()->get('traceway.db.query.pattern'));
+                    self::assertSame($redacted ? 'REDACTED' : 'SELECT * FROM items WHERE id = ? AND label = ?', $query->getAttributes()->get('db.query.text'));
+                }
+                unset($first, $second, $query, $request);
+                self::assertNull($weak->get());
+            }
+        } finally {
+            Redaction::configure([]);
+        }
     }
 
     private function connect(TraceableMiddleware $middleware): Connection

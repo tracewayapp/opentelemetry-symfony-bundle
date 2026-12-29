@@ -81,6 +81,25 @@ final class RequestProfileTest extends TestCase
         $profile->send($span, $transport, Request::create('/'), []);
     }
 
+    public function testLegacyScalarNamesReachTheTransportAsStrings(): void
+    {
+        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('profile')->startSpan();
+        try {
+            foreach ([[42, '42'], [2.5, '2.5'], [true, '1'], [false, '0']] as [$name, $expected]) {
+                $transport = new ProfileCollector(ProfileDelivery::Accepted);
+                $profile = new RequestProfile(['application' => $name] + self::PROFILING);
+                $deadline = hrtime(true) + 20_000_000;
+                while (hrtime(true) < $deadline) {
+                    usleep(2000);
+                }
+                $profile->send($span, $transport, Request::create('/'), []);
+                self::assertSame($expected, $transport->profile?->application);
+            }
+        } finally {
+            $span->end();
+        }
+    }
+
     public function testRepeatedReadsOfNativeSamplesKeepMemoryBounded(): void
     {
         $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('memory')->startSpan();

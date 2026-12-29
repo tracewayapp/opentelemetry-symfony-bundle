@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Doctrine\Middleware;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Driver as DriverInterface;
 use Doctrine\DBAL\Driver\Connection;
 use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\DriverManager;
 use OpenTelemetry\API\Globals;
 use PHPUnit\Framework\TestCase;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
@@ -117,7 +119,7 @@ final class TraceableMiddlewareTest extends TestCase
         });
 
         self::assertSame([
-            'doctrine.connect', 'doctrine.prepare', 'doctrine.execute', 'doctrine.query',
+            'doctrine.prepare', 'doctrine.execute', 'doctrine.query',
             'doctrine.begin', 'doctrine.commit', 'doctrine.begin', 'doctrine.rollback',
             'doctrine.execute', 'doctrine.exec', 'doctrine.execute',
         ], $operations);
@@ -129,6 +131,31 @@ final class TraceableMiddlewareTest extends TestCase
         self::assertSame(2, $spans[2]->getAttributes()->get('traceway.db.query.slow_count'));
         self::assertNull($spans[2]->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
         self::assertCount(4, $spans[2]->getEvents(), 'Only the two enabled queries produce capture and slow-query events.');
+    }
+
+    public function testSwitchReadingFromTheSameConnectionDoesNotBreakRollback(): void
+    {
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturnCallback(static function () use (&$db): bool {
+            return 1 === (int) $db->fetchOne('SELECT 1');
+        });
+        $config = new Configuration();
+        $config->setAutoCommit(false);
+        $config->setMiddlewares([new TraceableMiddleware(switch: $switch)]);
+        $db = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true], $config);
+        try {
+            $db->executeStatement('CREATE TABLE orders (id INTEGER)');
+            $db->commit();
+            $db->executeStatement('INSERT INTO orders VALUES (1)');
+            $db->rollBack();
+
+            self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM orders'));
+            self::assertSame(1, $db->getTransactionNestingLevel());
+            self::assertTrue($db->getNativeConnection()->inTransaction());
+        } finally {
+            $db->close();
+            $db = null;
+        }
     }
 
     public function testFailingSwitchCannotMaskADriverException(): void

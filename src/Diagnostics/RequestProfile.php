@@ -14,7 +14,7 @@ use Traceway\OpenTelemetryBundle\Profiling\ProfileLabels;
 use Traceway\OpenTelemetryBundle\Profiling\ProfileTransportInterface;
 
 /**
- * @phpstan-type Options array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int, active?:bool, async?:bool, max_in_flight?:int, upload_deadline_ms?:int, transport?:?string}
+ * @phpstan-type Options array{enabled:bool, endpoint:string, application:scalar, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int, active?:bool, async?:bool, max_in_flight?:int, upload_deadline_ms?:int, transport?:?string}
  *
  * @internal
  */
@@ -80,7 +80,9 @@ final class RequestProfile
         if ('' === $body) {
             return;
         }
-        $profile = new Profile($body, $options['application'], ProfileLabels::collect($request, $providers), $this->start, $duration);
+        // Preserve the scalar names that 4.4 passed directly to http_build_query(), including false as "0".
+        $application = false === $options['application'] ? '0' : (string) $options['application'];
+        $profile = new Profile($body, $application, ProfileLabels::collect($request, $providers), $this->start, $duration);
         match ($transport->send($profile)) {
             ProfileDelivery::Accepted, ProfileDelivery::Pending => $span->setAttribute('pyroscope.profile.id', $context->getSpanId()),
             ProfileDelivery::Full => Health::record('profile.upload.full'),

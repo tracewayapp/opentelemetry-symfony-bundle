@@ -51,7 +51,7 @@ final class ProfileLabels
         return \is_string($key) && \is_string($value)
             && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/D', $key)
             && preg_match('/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/D', $value)
-            && !Redaction::sensitive($key) && !Redaction::sensitive(str_replace('_', '-', $key))
+            && !Redaction::sensitiveLabel($key)
             && !\in_array(strtolower(str_replace('_', '', $key)), ['spanid', 'traceid', 'profileid', 'requestid', 'sessionid', 'userid', 'servicename'], true)
             && !preg_match('/^(?:[0-9a-f]{16}){1,2}$/iD', $value);
     }

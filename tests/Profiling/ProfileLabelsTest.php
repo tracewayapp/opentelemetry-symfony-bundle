@@ -37,6 +37,21 @@ final class ProfileLabelsTest extends TestCase
         }
     }
 
+    public function testCredentialAliasesNeverReachTheUploadUrl(): void
+    {
+        $provider = $this->provider([
+            'clientSecret' => 'value', 'accessToken' => 'value', 'refreshToken' => 'value',
+            'IdToken' => 'value', 'XApiKey' => 'value', 'X_TRACEWAY_DIAGNOSTICS' => 'value',
+            'accountCode' => 'value', 'region' => 'eu',
+        ]);
+        Redaction::configure(['account_code']);
+        try {
+            self::assertSame(['region' => 'eu'], ProfileLabels::collect(Request::create('/'), [$provider]));
+        } finally {
+            Redaction::configure([]);
+        }
+    }
+
     public function testBoundsWorkAndStopsResolvingProvidersOnceTheBudgetIsReached(): void
     {
         $valid = [];

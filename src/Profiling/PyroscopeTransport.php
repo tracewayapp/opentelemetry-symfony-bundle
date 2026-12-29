@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Profiling;
 
+use OpenTelemetry\SDK\Common\Util\ShutdownHandler;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 
 /** @internal */
@@ -14,6 +15,7 @@ final class PyroscopeTransport implements ProfileTransportInterface
     private readonly int $maxInFlight;
     private readonly int $uploadDeadlineMs;
     private ?\CurlMultiHandle $multi = null;
+    private bool $registered = false;
     /** @var array<int, \CurlHandle> */
     private array $pending = [];
 
@@ -37,6 +39,11 @@ final class PyroscopeTransport implements ProfileTransportInterface
 
     /** Also runs at PHP-FPM request shutdown. Never wait for a response here. */
     public function __destruct()
+    {
+        $this->close();
+    }
+
+    private function close(): void
     {
         $this->reap();
         $this->discard('profile.upload.unconfirmed');
@@ -127,6 +134,11 @@ final class PyroscopeTransport implements ProfileTransportInterface
                     return $result;
                 }
                 if (curl_getinfo($handle, \CURLINFO_SIZE_UPLOAD_T) >= $bytes) {
+                    // The SDK holds a weak reference and runs this before earlier provider shutdowns.
+                    if (!$this->registered) {
+                        ShutdownHandler::register($this->close(...));
+                        $this->registered = true;
+                    }
                     $sent = true;
 
                     return ProfileDelivery::Pending;

@@ -25,11 +25,27 @@ final class Redaction
 
     /** @var array<string, true> */
     private static array $fields = [];
+    /** @var array<string, true>|null */
+    private static ?array $sensitiveLabels = null;
 
     /** @param list<string> $names */
     public static function configure(array $names): void
     {
         self::$fields = array_fill_keys(array_map(strtolower(...), $names), true);
+        self::$sensitiveLabels = null;
+    }
+
+    /** Profile label keys can spell a credential such as "access_token" as "accessToken". */
+    public static function sensitiveLabel(string $name): bool
+    {
+        if (null === self::$sensitiveLabels) {
+            self::$sensitiveLabels = [];
+            foreach (array_merge(self::CREDENTIALS, array_keys(self::$fields)) as $field) {
+                self::$sensitiveLabels[str_replace(['-', '_', '.'], '', (string) $field)] = true;
+            }
+        }
+
+        return isset(self::$sensitiveLabels[strtolower(str_replace('_', '', $name))]);
     }
 
     public static function sensitive(string $name): bool

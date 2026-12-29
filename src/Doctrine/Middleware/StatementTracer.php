@@ -71,9 +71,10 @@ final class StatementTracer
      */
     public function onlyFailure(string $operation, string $sql, \Closure $op): mixed
     {
-        // Without a switch or SQL comments, defer the decision until an error occurs.
+        // A switch may query this very connection. DBAL has not stored it yet inside Driver::connect().
+        // Successful connects never produce spans, so only consult the switch if the driver failed.
         $propagate = 'prepare' === $operation && $this->options->propagateContext;
-        $trace = $propagate || null !== $this->options->switch ? $this->shouldTrace($operation) : null;
+        $trace = 'prepare' === $operation && ($propagate || null !== $this->options->switch) ? $this->shouldTrace($operation) : null;
         if (false === $trace) {
             return $op($sql);
         }

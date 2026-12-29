@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\Tests\Profiling;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 use Traceway\OpenTelemetryBundle\Instrumentation\Health;
 use Traceway\OpenTelemetryBundle\Profiling\Profile;
 use Traceway\OpenTelemetryBundle\Profiling\ProfileDelivery;
@@ -116,6 +117,32 @@ final class PyroscopeTransportTest extends TestCase
         unset($transport);
         self::assertNull($weak->get());
         $this->assertHealth('profile.upload.unconfirmed');
+    }
+
+    public function testSharedTransportReportsPendingUploadsBeforeSdkShutdown(): void
+    {
+        $code = <<<'PHP'
+            require 'vendor/autoload.php';
+            $exporter = new OpenTelemetry\SDK\Metrics\MetricExporter\InMemoryExporter();
+            $provider = OpenTelemetry\SDK\Metrics\MeterProvider::builder()
+                ->addReader(new OpenTelemetry\SDK\Metrics\MetricReader\ExportingReader($exporter))
+                ->build();
+            OpenTelemetry\API\Globals::registerInitializer(static fn ($config) => $config->withMeterProvider($provider));
+            OpenTelemetry\SDK\Common\Util\ShutdownHandler::register(static function () use ($provider, $exporter) {
+                $provider->shutdown();
+                foreach ($exporter->collect() as $metric) {
+                    foreach ($metric->data->dataPoints as $point) {
+                        echo $point->attributes->get('traceway.reason').'='.$point->value;
+                    }
+                }
+            });
+            Traceway\OpenTelemetryBundle\Instrumentation\Health::configure('test');
+            $transport = new Traceway\OpenTelemetryBundle\Profiling\PyroscopeTransport($argv[1], 1000, true, 1, 100);
+            echo $transport->send(new Traceway\OpenTelemetryBundle\Profiling\Profile('body', 'orders', [], 1, 1))->name.' ';
+            PHP;
+        $process = new Process([\PHP_BINARY, '-r', $code, $this->endpoint], \dirname(__DIR__, 2), ['no_proxy' => '127.0.0.1']);
+        $process->mustRun();
+        self::assertSame('Pending profile.upload.unconfirmed=1', $process->getOutput());
     }
 
     public function testIncompleteUploadIsCancelledAtItsDeadline(): void

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Routing;
 
-use Symfony\Component\Config\ConfigCache;
+use Symfony\Component\Config\Resource\ResourceInterface;
+use Symfony\Component\Config\Resource\SelfCheckingResourceChecker;
+use Symfony\Component\Config\Resource\SelfCheckingResourceInterface;
+use Symfony\Component\Config\ResourceCheckerConfigCache;
 
 /**
  * Location and format of the dumped `route name => path template` map, written by
@@ -37,7 +40,17 @@ final class RouteTemplateCacheFile
     public static function isFreshIn(string $dir): bool
     {
         try {
-            return (new ConfigCache(self::pathIn($dir), true))->isFresh();
+            // Symfony's default checker caches freshness across requests in the same worker.
+            // After reset(), check the routing resources again even if the dump has not changed.
+            $checker = new class extends SelfCheckingResourceChecker {
+                /** @param SelfCheckingResourceInterface $resource */
+                public function isFresh(ResourceInterface $resource, int $timestamp): bool
+                {
+                    return $resource->isFresh($timestamp);
+                }
+            };
+
+            return (new ResourceCheckerConfigCache(self::pathIn($dir), [$checker]))->isFresh();
         } catch (\Throwable) {
             return false;
         }

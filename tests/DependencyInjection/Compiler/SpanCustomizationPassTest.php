@@ -18,6 +18,33 @@ use Traceway\OpenTelemetryBundle\Messenger\OpenTelemetryMiddleware;
 
 final class SpanCustomizationPassTest extends TestCase
 {
+    public function testApplicationOverridesKeepTheirCustomizationReferences(): void
+    {
+        $container = new ContainerBuilder();
+        $pass = new SpanCustomizationPass();
+        $id = 'open_telemetry.customization';
+        $reference = new Reference($id);
+        $subscriber = $container->register('open_telemetry.http_server.subscriber', OpenTelemetrySubscriber::class)
+            ->setArgument('$customization', $reference);
+
+        $pass->process($container);
+        self::assertSame($reference, $subscriber->getArgument('$customization'));
+
+        $customization = $container->register($id, SpanCustomization::class);
+        $pass->process($container);
+        self::assertSame($reference, $subscriber->getArgument('$customization'));
+
+        $customization->setArguments([new TaggedIteratorArgument('traceway.span_attributes'), new TaggedIteratorArgument('traceway.span_name')]);
+        $customization->setFactory('app_customization_factory');
+        $pass->process($container);
+        self::assertSame($reference, $subscriber->getArgument('$customization'));
+
+        $customization->setFactory(null);
+        $subscriber->setFactory('app_subscriber_factory');
+        $pass->process($container);
+        self::assertSame($reference, $subscriber->getArgument('$customization'));
+    }
+
     public static function tags(): iterable
     {
         yield 'empty' => [null];

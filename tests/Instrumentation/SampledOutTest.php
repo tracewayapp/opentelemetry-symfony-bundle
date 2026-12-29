@@ -46,6 +46,14 @@ final class SampledOutTest extends TestCase
         $weak = \WeakReference::create($dropped);
         self::assertTrue(SampledOut::skipChild($dropped));
         self::assertTrue(SampledOut::skipChild($dropped, true));
+        $scope = $dropped->activate();
+        try {
+            self::assertTrue(SampledOut::isCurrent());
+        } finally {
+            $scope->detach();
+            unset($scope);
+        }
+        self::assertFalse(SampledOut::isCurrent());
 
         $remote = Span::wrap(SpanContext::createFromRemoteParent($trace, $span))->storeInContext($root);
         $sampled = Span::wrap(SpanContext::create($trace, $span, TraceFlags::SAMPLED))->storeInContext($root);

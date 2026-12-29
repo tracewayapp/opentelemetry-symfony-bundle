@@ -25,6 +25,9 @@ final class StatementTracer
 
     private readonly string $tracerName;
 
+    /** @var array<string, \WeakReference<\Throwable>> Connection failures currently being handled by a runtime switch. */
+    private static array $connectFailures = [];
+
     public function __construct(
         private readonly DbTracingOptions $options,
         private readonly string $dbSystem,
@@ -71,7 +74,14 @@ final class StatementTracer
      */
     public function onlyFailure(string $operation, string $sql, \Closure $op): mixed
     {
-        // A switch may query this very connection. DBAL has not stored it yet inside Driver::connect().
+        // A switch can query the same connection while DBAL is still handling its failure.
+        if ('connect' === $operation && [] !== self::$connectFailures) {
+            $failure = (self::$connectFailures[$this->connectionKey()] ?? null)?->get();
+            if (null !== $failure) {
+                throw $failure;
+            }
+        }
+
         // Successful connects never produce spans, so only consult the switch if the driver failed.
         $propagate = 'prepare' === $operation && $this->options->propagateContext;
         $trace = 'prepare' === $operation && ($propagate || null !== $this->options->switch) ? $this->shouldTrace($operation) : null;
@@ -85,12 +95,30 @@ final class StatementTracer
         try {
             return $op($propagate ? SqlComment::append($sql) : $sql);
         } catch (\Throwable $e) {
+            $end = $clock->now();
+            if ('connect' === $operation && null !== $this->options->switch) {
+                $key = $this->connectionKey();
+                self::$connectFailures[$key] = \WeakReference::create($e);
+                try {
+                    $trace = $this->shouldTrace($operation);
+                } finally {
+                    unset(self::$connectFailures[$key]);
+                }
+            }
             if ($trace ?? $this->shouldTrace($operation)) {
-                $this->record($sql, $start, $clock->now(), $e, null);
+                $this->record($sql, $start, $end, $e, null);
             }
 
             throw $e;
         }
+    }
+
+    /** Each driver owns a single options object shared by its connection attempts. */
+    private function connectionKey(): string
+    {
+        $fiber = \Fiber::getCurrent();
+
+        return spl_object_id($this->options).':'.(null === $fiber ? 0 : spl_object_id($fiber));
     }
 
     /** Called only after shouldTrace() has approved the operation. */

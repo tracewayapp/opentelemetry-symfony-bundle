@@ -28,6 +28,7 @@ use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Fragment\InlineFragmentRenderer;
@@ -450,7 +451,15 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertNull(Context::storage()->scope());
     }
 
-    public function testDestroyingTheDispatcherSettlesAnAbortedControllerFailure(): void
+    public static function abortedControllers(): iterable
+    {
+        yield 'dispatcher destroyed' => [null, StatusCode::STATUS_ERROR];
+        yield 'request finished without a response' => [KernelEvents::FINISH_REQUEST, StatusCode::STATUS_ERROR];
+        yield 'request terminated with a client error' => [KernelEvents::TERMINATE, StatusCode::STATUS_UNSET];
+    }
+
+    #[DataProvider('abortedControllers')]
+    public function testAControllerFailureIsSettledEvenWithoutAResponseEvent(?string $event, string $expected): void
     {
         $root = Globals::tracerProvider()->getTracer('test')->spanBuilder('root')->startSpan();
         $scope = $root->activate();
@@ -463,9 +472,15 @@ final class TraceableEventDispatcherTest extends TestCase
             $dispatcher->dispatch(new ExceptionEvent($this->kernel, $request, $type, new \LogicException()), KernelEvents::EXCEPTION);
             self::assertSame([], $this->spanNames(), 'the response status is still unknown');
 
-            unset($dispatcher);
+            if (KernelEvents::FINISH_REQUEST === $event) {
+                $dispatcher->dispatch(new FinishRequestEvent($this->kernel, $request, $type), $event);
+            } elseif (KernelEvents::TERMINATE === $event) {
+                $dispatcher->dispatch(new TerminateEvent($this->kernel, $request, new Response('', 409)), $event);
+            } else {
+                unset($dispatcher);
+            }
 
-            self::assertSame(StatusCode::STATUS_ERROR, $this->span('ArticleController::__invoke')->getStatus()->getCode());
+            self::assertSame($expected, $this->span('ArticleController::__invoke')->getStatus()->getCode());
             self::assertSame($root, Span::getCurrent());
         } finally {
             $scope->detach();

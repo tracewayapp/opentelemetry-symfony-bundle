@@ -48,6 +48,10 @@ function curl_getinfo(\CurlHandle $handle, int $option): int
 
 function curl_multi_info_read(\CurlMultiHandle $multi): array|false
 {
+    if ('invalid completion' === Scenario::$mode) {
+        return ['handle' => null, 'result' => \CURLE_OK];
+    }
+
     $handle = Scenario::$refused;
     Scenario::$refused = null;
 

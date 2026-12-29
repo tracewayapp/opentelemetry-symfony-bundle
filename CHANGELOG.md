@@ -42,6 +42,8 @@ the Symfony and Twig caches and restart persistent workers. See the
   labels. Report pending uploads before the SDK exports its final metrics.
 - Let Doctrine finish opening the connection before a runtime switch
   can query it. The switch only receives `connect` on failed attempts.
+- Recheck routing resources after a debug worker resets so a route edit
+  takes effect even when the cached route map has not been rebuilt.
 - Account for response listeners that change the final HTTP status after
   a controller throws.
 

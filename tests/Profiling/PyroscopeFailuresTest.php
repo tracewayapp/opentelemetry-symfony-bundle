@@ -51,6 +51,7 @@ final class PyroscopeFailuresTest extends TestCase
         yield ['refused', ProfileDelivery::Failed];
         yield ['attach failure', ProfileDelivery::Failed];
         yield ['multi failure', ProfileDelivery::Failed];
+        yield ['invalid completion', ProfileDelivery::Failed];
         yield ['select failure', ProfileDelivery::Failed];
         yield ['expired', ProfileDelivery::TimedOut];
     }

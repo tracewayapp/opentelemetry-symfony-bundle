@@ -158,6 +158,49 @@ final class TraceableMiddlewareTest extends TestCase
         }
     }
 
+    public function testSwitchCannotReopenAFailedConnectionBeforeTheCallerHandlesTheFailure(): void
+    {
+        $attempts = 0;
+        $error = new \RuntimeException('Connection failed');
+        $connection = $this->createStub(Connection::class);
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willReturnCallback(static function () use (&$attempts, $error, $connection): Connection {
+            if (1 === ++$attempts) {
+                throw $error;
+            }
+
+            return $connection;
+        });
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $nested = null;
+        $middleware = new TraceableMiddleware(switch: $switch);
+        $wrapped = $middleware->wrap($driver);
+        $other = $middleware->wrap($driver);
+        $switch->method('isActive')->willReturnCallback(static function () use ($wrapped, $other, &$nested): bool {
+            // Neither another driver nor a separate execution of this driver is a recursive retry.
+            $other->connect([]);
+            (new \Fiber(static fn (): Connection => $wrapped->connect([])))->start();
+            try {
+                $wrapped->connect([]);
+            } catch (\Throwable $e) {
+                $nested = $e;
+            }
+
+            return true;
+        });
+
+        try {
+            $wrapped->connect([]);
+            self::fail('Expected the original connection failure.');
+        } catch (\RuntimeException $e) {
+            self::assertSame($error, $e);
+        }
+        self::assertSame(3, $attempts);
+        self::assertSame($error, $nested);
+        $wrapped->connect([]);
+        self::assertSame(4, $attempts);
+    }
+
     public function testFailingSwitchCannotMaskADriverException(): void
     {
         $switch = $this->createStub(InstrumentationSwitchInterface::class);

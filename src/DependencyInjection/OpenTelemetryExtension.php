@@ -74,25 +74,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 {
     public function prepend(ContainerBuilder $container): void
     {
-        $configs = $container->getExtensionConfig($this->getAlias());
-        // prepend() sees raw %env()% strings. These flags have no bearing on
-        // Monolog wiring. Let Symfony type-check them in load() with its env bag.
-        foreach ($configs as $index => $values) {
-            if (!\is_array($values)) {
-                continue;
-            }
-            if (\is_array($values['profiling'] ?? null)) {
-                unset($values['profiling']['active']);
-            }
-            if (\is_array($values['traces'] ?? null)) {
-                foreach (['cache', 'doctrine', 'twig'] as $integration) {
-                    if (\is_array($values['traces'][$integration] ?? null)) {
-                        unset($values['traces'][$integration]['active']);
-                    }
-                }
-            }
-            $configs[$index] = $values;
-        }
+        $configs = self::withoutRuntimeFlags($container->getExtensionConfig($this->getAlias()));
 
         try {
             /** @var array{enabled: bool, logs: array{export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}} $config */
@@ -610,6 +592,37 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         }
 
         return array_values(array_unique([...$console['excluded_commands'], ...ConsoleSubscriber::LONG_RUNNING_COMMANDS]));
+    }
+
+    /**
+     * Symfony 8.2 allows a non-array value at the root of an extension.
+     * During prepend(), runtime flags are still raw environment placeholders.
+     * They do not affect Monolog wiring. Symfony validates them in load().
+     *
+     * @param array<mixed> $configs
+     *
+     * @return array<mixed>
+     */
+    private static function withoutRuntimeFlags(array $configs): array
+    {
+        foreach ($configs as $index => $values) {
+            if (!\is_array($values)) {
+                continue;
+            }
+            if (\is_array($values['profiling'] ?? null)) {
+                unset($values['profiling']['active']);
+            }
+            if (\is_array($values['traces'] ?? null)) {
+                foreach (['cache', 'doctrine', 'twig'] as $integration) {
+                    if (\is_array($values['traces'][$integration] ?? null)) {
+                        unset($values['traces'][$integration]['active']);
+                    }
+                }
+            }
+            $configs[$index] = $values;
+        }
+
+        return $configs;
     }
 
     private function containsEnvPlaceholder(mixed $value): bool

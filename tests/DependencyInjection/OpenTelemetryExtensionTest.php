@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Tests\DependencyInjection;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Config\Definition\Exception\InvalidTypeException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Definition;
@@ -325,6 +326,15 @@ final class OpenTelemetryExtensionTest extends TestCase
         $extension->prepend($container);
 
         self::assertSame([], $container->getExtensionConfig('framework'));
+    }
+
+    public function testPrependLeavesNonArrayRootValidationToSymfony(): void
+    {
+        $container = $this->createStub(ContainerBuilder::class);
+        $container->method('getExtensionConfig')->willReturn([new \stdClass()]);
+
+        $this->expectException(InvalidTypeException::class);
+        (new OpenTelemetryExtension())->prepend($container);
     }
 
     public function testPrependRejectsEnvPlaceholdersWithClearError(): void

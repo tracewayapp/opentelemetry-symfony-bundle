@@ -61,7 +61,7 @@ final class ConformanceKernel extends Kernel
                 'capture_kernel_events' => true,
             ],
             'traces' => [
-                'kernel' => !$worker,
+                'kernel' => $worker ? false : ['mode' => getenv('TRACEWAY_KERNEL_MODE') ?: 'full'],
                 'notifier' => !$worker,
                 'rate_limiter' => !$worker,
                 'max_spans_per_trace' => $worker ? 10 : 0,

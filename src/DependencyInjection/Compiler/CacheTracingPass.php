@@ -7,6 +7,7 @@ namespace Traceway\OpenTelemetryBundle\DependencyInjection\Compiler;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Contracts\Cache\NamespacedPoolInterface;
@@ -15,6 +16,7 @@ use Traceway\OpenTelemetryBundle\Cache\TraceableCachePool;
 use Traceway\OpenTelemetryBundle\Cache\TraceableNamespacedCachePool;
 use Traceway\OpenTelemetryBundle\Cache\TraceableNamespacedTagAwareCachePool;
 use Traceway\OpenTelemetryBundle\Cache\TraceableTagAwareCachePool;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 
 /**
  * Decorates all services tagged with 'cache.pool' or 'cache.taggable' with our tracing wrapper.
@@ -96,7 +98,8 @@ final class CacheTracingPass implements CompilerPassInterface
             $decorator->setArgument('$poolName', $poolName);
             $decorator->setArgument('$onlyWithParent', $onlyWithParent);
             $decorator->setArgument('$minDurationMs', $minDurationMs);
-            foreach (['psr6' => '$psr6', 'redact_keys' => '$redactKeys', 'misses_are_spans' => '$missesAreSpans'] as $option => $argument) {
+            $decorator->setArgument('$switch', new Reference(InstrumentationSwitchInterface::class, ContainerInterface::NULL_ON_INVALID_REFERENCE));
+            foreach (['active' => '$active', 'psr6' => '$psr6', 'redact_keys' => '$redactKeys', 'misses_are_spans' => '$missesAreSpans'] as $option => $argument) {
                 if ($container->hasParameter('open_telemetry.cache_'.$option)) {
                     $decorator->setArgument($argument, $container->getParameter('open_telemetry.cache_'.$option));
                 }

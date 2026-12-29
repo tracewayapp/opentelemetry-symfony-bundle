@@ -81,4 +81,4 @@ authentication and downstream storage in your deployment.
 [grpc]: https://grpc.io/docs/languages/php/quickstart/
 [exporters]: https://opentelemetry.io/docs/languages/php/exporters/
 [otlp]: https://opentelemetry.io/docs/specs/otel/protocol/exporter/
-[ci]: ../.github/workflows/grpc.yml
+[ci]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/.github/workflows/grpc.yml

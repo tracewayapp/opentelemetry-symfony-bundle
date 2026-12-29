@@ -168,8 +168,13 @@ worker test to investigate memory growth under real traffic.
 
 ## Send a Test Span
 
-Use this command when you want to check how the receiver handles an actual
-trace. Start with a dry run to prepare the request locally.
+Use this command to check how the receiver handles an actual trace.
+Install `symfony/http-client` before running the probe, including a dry
+run. The command uses Symfony's client even if your application sends
+telemetry through Guzzle. The default `http/protobuf` protocol also needs
+`open-telemetry/exporter-otlp`.
+
+Start with a dry run to prepare the request locally.
 
 ```console
 $ php bin/console traceway:test-export --skip-network
@@ -205,8 +210,6 @@ processors and outage cooldowns, and follows no redirects. The timeout
 defaults to one second **per request** and accepts positive values up to
 30 seconds. With `--signal=all`, allow for three sequential requests.
 
-Install `symfony/http-client` for the probe. The default `http/protobuf`
-protocol also needs the messages supplied by `open-telemetry/exporter-otlp`.
 You can use `http/json` too. The command declines to send when Traceway or
 the SDK is disabled, when any selected exporter is outside OTLP/HTTP, or when
 `OTEL_CONFIG_FILE` supplies the destination.

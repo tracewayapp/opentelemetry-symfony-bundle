@@ -40,7 +40,7 @@ Warm the Symfony and Twig caches and restart the workers before measuring.
    missing data. Roll back the candidate if it exceeds your latency,
    error or memory budget, then restart workers on the previous build.
 
-The [local worker tests](../e2e/README.md#persistent-workers-and-exporter-benchmarks)
+The [local worker tests][bench]
 give you a repeatable workload before deployment. Production measurements
 also include your application code, infrastructure and actual traffic mix.
 
@@ -117,8 +117,13 @@ whether to record the operation when it finishes. Keep the default of
 - **Background work.** Exclude repetitive message classes with
   `traces.messenger.excluded_messages`. Keep `only_with_parent` enabled for
   Doctrine and cache to avoid traces from idle polling.
-- **Kernel detail.** Kernel tracing can add five or six spans to a typical
-  request. Use [request diagnostics][diagnostics] for occasional inspection.
+- In 4.5, choose [controller mode](configuration.md#kernel-tracing) for
+  one additional span per controller. Full mode also times kernel events.
+  Use [request diagnostics][diagnostics] for occasional inspection.
+- When profiling, measure how long workers spend in `kernel.terminate`.
+  An [asynchronous upload](profiling.md#choose-when-to-wait-for-pyroscope)
+  limits time spent waiting for the receiver. Track failed and unconfirmed
+  deliveries alongside latency.
 - **Debug scopes.** With `zend.assertions=1` the SDK can capture a backtrace
   on each scope activation. The bundle disables debug scopes outside debug
   mode unless you've already set the corresponding environment variable.
@@ -185,5 +190,5 @@ also include concurrent requests and a real Collector.
 [diagnostics]: 4.3.md#authorized-request-diagnostics
 [report]: production-test-results.md#worker-measurements
 [outage]: configuration.md#when-the-collector-is-down
-[bench]: ../e2e/README.md#persistent-workers-and-exporter-benchmarks
+[bench]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md#persistent-workers-and-exporter-benchmarks
 [results]: 4.3.md#worker-and-exporter-measurements

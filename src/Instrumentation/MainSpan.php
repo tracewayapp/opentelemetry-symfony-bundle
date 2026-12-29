@@ -34,7 +34,7 @@ final class MainSpan
 
     public static function fromContext(ContextInterface $context): ?SpanInterface
     {
-        return $context->get(self::key());
+        return null === self::$key ? null : $context->get(self::$key);
     }
 
     public static function current(): ?SpanInterface

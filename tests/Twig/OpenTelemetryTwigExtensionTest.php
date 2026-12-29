@@ -16,6 +16,8 @@ use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
+use Traceway\OpenTelemetryBundle\FiberContext;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 use Traceway\OpenTelemetryBundle\Twig\OpenTelemetryTwigExtension;
 use Twig\Environment;
@@ -38,6 +40,63 @@ final class OpenTelemetryTwigExtensionTest extends TestCase
     protected function tearDown(): void
     {
         $this->tearDownOTel();
+    }
+
+    public function testInactiveExtensionSkipsBothCompiledAndLegacyTemplates(): void
+    {
+        $switch = $this->createMock(InstrumentationSwitchInterface::class);
+        $switch->expects(self::never())->method('isActive');
+        $extension = new OpenTelemetryTwigExtension(active: false, switch: $switch);
+        $twig = new Environment(new ArrayLoader(['inactive' => '{{ answer }}']));
+        $twig->addExtension($extension);
+        self::assertSame('42', $twig->render('inactive', ['answer' => 42]));
+        $profile = new Profile('legacy', Profile::TEMPLATE, 'legacy');
+        $extension->enter($profile);
+        $extension->leave($profile);
+        self::assertSame([], $this->exporter->getSpans());
+    }
+
+    public function testSwitchIsEvaluatedForEveryRenderAndRecoversAfterAnException(): void
+    {
+        $render = 0;
+        $switch = $this->createMock(InstrumentationSwitchInterface::class);
+        $switch->expects(self::exactly(3))->method('isActive')->with('twig', 'render')
+            ->willReturnCallback(static function () use (&$render): bool {
+                return match (++$render) {
+                    1 => false,
+                    2 => throw new \LogicException('Unavailable'),
+                    3 => true,
+                };
+            });
+        $twig = new Environment(new ArrayLoader(['switchable' => '{{ answer }}']));
+        $twig->addExtension(new OpenTelemetryTwigExtension(switch: $switch));
+        $template = $twig->load('switchable');
+        $context = Context::getCurrent();
+        foreach ([1, 2, 3] as $answer) {
+            self::assertSame((string) $answer, $template->render(['answer' => $answer]));
+            self::assertSame($context, Context::getCurrent());
+        }
+        self::assertCount(1, $this->exporter->getSpans());
+    }
+
+    public function testSuspendedSwitchDoesNotSuppressAnotherFiber(): void
+    {
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturnCallback(static function (): bool {
+            return \Fiber::suspend('checking');
+        });
+        $extension = new OpenTelemetryTwigExtension(switch: $switch);
+        $render = FiberContext::wrap(static fn (string $name) => $extension->startTemplate($name)?->end());
+        $first = new \Fiber($render);
+        $second = new \Fiber($render);
+        self::assertSame('checking', $first->start('first'));
+        self::assertSame('checking', $second->start('second'));
+        $first->resume(false);
+        $second->resume(true);
+
+        self::assertCount(1, $this->exporter->getSpans());
+        self::assertSame('twig.render second', $this->exporter->getSpans()[0]->getName());
+        self::assertNull(Context::storage()->scope());
     }
 
     public function testTemplateRenderCreatesSpan(): void

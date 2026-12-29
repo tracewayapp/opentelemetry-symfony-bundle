@@ -169,6 +169,25 @@ final class DiagnosticsSubscriberTest extends TestCase
         }
     }
 
+    public function testZeroRateAndInactiveProfilingAvoidTheUploader(): void
+    {
+        $scope = MainSpan::contextFor($this->span)->activate();
+        try {
+            $zeroRate = $this->subscriber(['enabled' => true, 'request_rate' => 0.0, 'endpoint' => 'invalid']);
+            $zeroRate->start(new RequestEvent($this->kernel, Request::create('/'), HttpKernelInterface::MAIN_REQUEST));
+            self::assertNull(Capture::current());
+
+            $inactive = $this->subscriber(['enabled' => true, 'active' => false, 'request_rate' => 1.0, 'endpoint' => 'invalid']);
+            $event = $this->authorizedRequest();
+            $inactive->start($event);
+            self::assertNotNull(Capture::current());
+            $inactive->reset();
+            self::assertArrayNotHasKey('traceway.instrumentation.events', $this->collectMetrics());
+        } finally {
+            $scope->detach();
+        }
+    }
+
     public function testRandomProfilingNeverGrantsDiagnosticsPrivileges(): void
     {
         $subscriber = $this->subscriber([

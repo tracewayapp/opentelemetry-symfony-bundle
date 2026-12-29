@@ -43,7 +43,7 @@
         "open-telemetry/exporter-otlp": "Required to export traces via OTLP (the most common protocol for OpenTelemetry backends)",
         "php-http/guzzle7-adapter": "HTTP transport for the OTLP exporter (or use any PSR-18 client)",
         "ext-excimer": "Optional request sampling profiler for Pyroscope",
-        "ext-curl": "Required to upload optional Pyroscope profiles",
+        "ext-curl": "Required for the built-in Pyroscope transport",
         "ext-protobuf": "About 30 times faster OTLP serialization for every protocol, http/json included (then prefer OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf)",
         "ext-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc)",
         "open-telemetry/transport-grpc": "Required for the gRPC OTLP transport (use with OTEL_EXPORTER_OTLP_PROTOCOL=grpc); also requires ext-grpc",
@@ -70,6 +70,7 @@
         "guzzlehttp/guzzle": "^7.4 || ^8.0",
         "monolog/monolog": "^3.0",
         "open-telemetry/contrib-aws": "^1.2",
+        "open-telemetry/exporter-otlp": "^1.3",
         "php-cs-fixer/shim": "^3.0",
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^10.0 || ^11.0 || ^12.0 || ^13.0",
@@ -115,8 +116,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "4.4.x-dev",
-            "dev-master": "4.4.x-dev"
+            "dev-main": "4.5.x-dev",
+            "dev-master": "4.5.x-dev"
         }
     },
     "scripts": {

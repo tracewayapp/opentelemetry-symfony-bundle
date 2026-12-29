@@ -64,6 +64,15 @@ final class RouteTemplateResolverTest extends TestCase
         self::assertSame('/api/items/{key}', $resolver->resolve($request));
     }
 
+    public function testSynthesisReplacesEachMatchingSegmentOnlyOnce(): void
+    {
+        $request = Request::create('/01/1/1/0/0');
+        $request->attributes->set('_route', 'numbered');
+        $request->attributes->set('_route_params', ['first' => 1, 'second' => '1', 'zero' => 0]);
+
+        self::assertSame('/01/{first}/{second}/{zero}/0', (new RouteTemplateResolver())->resolve($request));
+    }
+
     public function testSynthesisWithoutParamsReturnsNull(): void
     {
         $resolver = new RouteTemplateResolver();

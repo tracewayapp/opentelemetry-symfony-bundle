@@ -5,7 +5,51 @@ This project follows [Semantic Versioning][semver]. Release notes use the
 
 ## [Unreleased]
 
-### Preparing for 4.4.0
+## [4.5.0] - 2026-12-29
+
+Applications upgrading from 4.4 can keep their configuration. Rebuild
+the Symfony and Twig caches and restart persistent workers. See the
+[4.5 upgrade guide](docs/4.5.md) for examples and measurements.
+
+### Added
+
+- [Trace just the controller](docs/4.5.md) with `traces.kernel.mode: controller`.
+  Enabling kernel tracing without a mode keeps full event tracing.
+- Enable [bounded asynchronous profile uploads](docs/profiling.md),
+  add labels with Symfony services or supply your own profile transport.
+- Use [runtime switches](docs/configuration.md#runtime-switches) for
+  profiling, cache, Doctrine and Twig. A service can decide whether to
+  trace each cache, DBAL or Twig operation or profile a request.
+- Compare [matched HTTP and cache workloads](e2e/comparison/README.md)
+  in CI and benchmark sanitized DBAL queries against 4.4.0.
+
+### Changed
+
+- Reuse SDK tracers across worker resets when the provider stays the
+  same. Keep Symfony 8.2 listener compilation available with kernel tracing.
+- Reduce request bookkeeping and repeated lookups on cache reads.
+  Reuse the warmed route map and omit empty customization services.
+- Skip repeated sampling checks under a dropped local parent. Reuse
+  metadata for short prepared DBAL statements while keeping redaction
+  and tracing decisions specific to each execution.
+
+### Fixed
+
+- Avoid memory growth when reading native samples with Excimer 1.2.6.
+- Preserve numeric and boolean profiling application names when sending
+  profiles to Pyroscope.
+- Keep credential aliases and configured redacted fields out of profile
+  labels. Report pending uploads before the SDK exports its final metrics.
+- Let Doctrine finish opening the connection before a runtime switch
+  can query it. The switch only receives `connect` on failed attempts.
+- Recheck routing resources after a debug worker resets so a route edit
+  takes effect even when the cached route map has not been rebuilt.
+- Account for response listeners that change the final HTTP status after
+  a controller throws.
+
+## [4.4.0] - 2026-12-27
+
+### Highlights
 
 See the [4.4 guide](docs/4.4.md) for defaults, migration steps and test results.
 
@@ -785,7 +829,9 @@ This is a **conformance major**: a full pass aligning every instrumentation with
 - Messenger root spans for task-oriented backends (Traceway, Sentry)
 - 58 unit tests with 131 assertions
 
-[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.1...HEAD
+[Unreleased]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.5.0...HEAD
+[4.5.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.4.0...v4.5.0
+[4.4.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.1...v4.4.0
 [4.2.1]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/compare/v4.0.0...v4.1.0

@@ -5,26 +5,24 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Cache;
 
 use OpenTelemetry\API\Common\Time\Clock;
-use OpenTelemetry\API\Globals;
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Cache\PruneableInterface;
 use Symfony\Contracts\Cache\CacheInterface;
-use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Service\ResetInterface;
 use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\FiberContext;
-use Traceway\OpenTelemetryBundle\Instrumentation\LongRunningCommandSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpanTotals;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\SampledOut;
-use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
+use Traceway\OpenTelemetryBundle\Instrumentation\SwitchDecision;
+use Traceway\OpenTelemetryBundle\Instrumentation\TracerAwareTrait;
 use Traceway\OpenTelemetryBundle\Util\SpanFailure;
 
 /**
@@ -37,6 +35,10 @@ use Traceway\OpenTelemetryBundle\Util\SpanFailure;
  */
 class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableInterface, ResetInterface
 {
+    use TracerAwareTrait {
+        getTracer as protected;
+    }
+
     // Subclasses may override traced(). Only skip its callbacks for the bundle's own decorators.
     private const BUILTIN_POOLS = [
         self::class,
@@ -45,7 +47,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         TraceableNamespacedTagAwareCachePool::class,
     ];
 
-    private ?TracerInterface $tracer = null;
+    private readonly bool $builtIn;
 
     protected CacheItemPoolInterface $pool;
 
@@ -58,8 +60,11 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         private readonly bool $psr6 = false,
         protected readonly bool $redactKeys = false,
         private readonly bool $missesAreSpans = false,
+        private readonly bool $active = true,
+        private readonly ?InstrumentationSwitchInterface $switch = null,
     ) {
         $this->pool = $pool;
+        $this->builtIn = \in_array(static::class, self::BUILTIN_POOLS, true);
     }
 
     /**
@@ -71,23 +76,18 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             throw new \LogicException(\sprintf('Pool "%s" (%s) must implement %s.', $this->poolName, $this->pool::class, CacheInterface::class));
         }
 
-        if (!$this->isEnabled()) {
+        if (null === $parent = $this->operationContext('get')) {
             return $this->pool->get($key, $callback, $beta, $metadata);
         }
 
-        $hit = true;
-        $wrappedCallback = static function (ItemInterface $item, bool &$save) use ($callback, &$hit): mixed {
-            $hit = false;
-
-            return $callback($item, $save);
-        };
-        if (\in_array(static::class, self::BUILTIN_POOLS, true)) {
+        $loader = new CacheLoader($callback);
+        if ($this->builtIn) {
             // Most hits finish below the threshold. Build attributes only for a span we will emit.
             if ($this->minDurationMs > 0 && !Capture::current()?->cache) {
                 $clock = Clock::getDefault();
                 $start = $clock->now();
                 try {
-                    $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
+                    $result = $this->pool->get($key, $loader, $beta, $metadata);
                 } catch (\Throwable $e) {
                     $this->recordTimed('cache.get', $this->keyAttributes($key), $start, $clock->now(), $e);
 
@@ -95,23 +95,24 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
                 }
 
                 $end = $clock->now();
-                self::countHit($hit);
-                if ((!$hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
-                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $hit], $start, $end);
+                self::countHit($loader->hit, $parent);
+                if ((!$loader->hit && $this->missesAreSpans) || $end - $start >= $this->minDurationMs * 1_000_000) {
+                    $this->recordTimed('cache.get', $this->keyAttributes($key) + ['cache.hit' => $loader->hit], $start, $end);
                 }
 
                 return $result;
             }
 
-            $span = $this->getTracer()->spanBuilder('cache.get')
+            $span = ($this->tracer ?? $this->getTracer())->spanBuilder('cache.get')
+                ->setParent($parent)
                 ->setAttribute('cache.pool', $this->poolName)
                 ->setAttribute('cache.key', $this->redactKeys ? 'REDACTED' : $key)
                 ->startSpan();
-            $open = OpenSpan::activate($this, $span);
+            $open = OpenSpan::activate($this, $span, parent: $parent);
             try {
-                $result = $this->pool->get($key, $wrappedCallback, $beta, $metadata);
-                self::countHit($hit);
-                $span->setAttribute('cache.hit', $hit);
+                $result = $this->pool->get($key, $loader, $beta, $metadata);
+                self::countHit($loader->hit, $parent);
+                $span->setAttribute('cache.hit', $loader->hit);
 
                 return $result;
             } catch (\Throwable $e) {
@@ -124,11 +125,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         }
         $pool = $this->pool;
 
-        return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $wrappedCallback, $beta, &$metadata): mixed {
-            return $pool->get($key, $wrappedCallback, $beta, $metadata);
-        }, static function () use (&$hit): array {
-            return self::hit($hit);
-        });
+        return $this->traced('cache.get', $this->keyAttributes($key), static function () use ($pool, $key, $loader, $beta, &$metadata): mixed {
+            return $pool->get($key, $loader, $beta, $metadata);
+        }, static fn (): array => self::hit($loader->hit));
     }
 
     public function delete(string $key): bool
@@ -137,7 +136,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
             throw new \LogicException(\sprintf('Pool "%s" (%s) must implement %s.', $this->poolName, $this->pool::class, CacheInterface::class));
         }
 
-        if (!$this->isEnabled()) {
+        if (null === $this->operationContext('delete')) {
             return $this->pool->delete($key);
         }
 
@@ -154,9 +153,9 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         return ['cache.hit' => $hit];
     }
 
-    private static function countHit(bool $hit): void
+    private static function countHit(bool $hit, ?ContextInterface $parent = null): void
     {
-        if (null !== $totals = MainSpanTotals::current()) {
+        if (null !== $totals = MainSpanTotals::current($parent)) {
             $hit ? ++$totals->cacheHits : ++$totals->cacheMisses;
         }
     }
@@ -169,7 +168,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     public function getItem(mixed $key): CacheItem
     {
-        $item = $this->psr6 && $this->isEnabled()
+        $item = $this->psr6 && null !== $this->operationContext('get_item')
             ? $this->traced('cache.get_item', $this->keyAttributes($key), fn () => $this->pool->getItem($key), static fn (CacheItemInterface $item): array => self::hit($item->isHit()))
             : $this->pool->getItem($key);
 
@@ -183,21 +182,21 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     public function getItems(array $keys = []): iterable
     {
         /** @var iterable<string, CacheItem> */
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('get_items')
             ? $this->traced('cache.get_items', ['cache.key.count' => \count($keys)], fn () => $this->pool->getItems($keys))
             : $this->pool->getItems($keys);
     }
 
     public function hasItem(mixed $key): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('has_item')
             ? $this->traced('cache.has_item', $this->keyAttributes($key), fn () => $this->pool->hasItem($key), self::hit(...))
             : $this->pool->hasItem($key);
     }
 
     public function clear(string $prefix = ''): bool
     {
-        if (!$this->isEnabled()) {
+        if (null === $this->operationContext('clear')) {
             return $this->pool instanceof AdapterInterface
                 ? $this->pool->clear($prefix)
                 : $this->pool->clear();
@@ -212,35 +211,35 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
 
     public function deleteItem(string $key): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('delete_item')
             ? $this->traced('cache.delete_item', $this->keyAttributes($key), fn () => $this->pool->deleteItem($key))
             : $this->pool->deleteItem($key);
     }
 
     public function deleteItems(array $keys): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('delete_items')
             ? $this->traced('cache.delete_items', ['cache.key.count' => \count($keys)], fn () => $this->pool->deleteItems($keys))
             : $this->pool->deleteItems($keys);
     }
 
     public function save(CacheItemInterface $item): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('save')
             ? $this->traced('cache.save', $this->keyAttributes($item->getKey()), fn () => $this->pool->save($item))
             : $this->pool->save($item);
     }
 
     public function saveDeferred(CacheItemInterface $item): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('save_deferred')
             ? $this->traced('cache.save_deferred', $this->keyAttributes($item->getKey()), fn () => $this->pool->saveDeferred($item))
             : $this->pool->saveDeferred($item);
     }
 
     public function commit(): bool
     {
-        return $this->psr6 && $this->isEnabled()
+        return $this->psr6 && null !== $this->operationContext('commit')
             ? $this->traced('cache.commit', [], fn () => $this->pool->commit())
             : $this->pool->commit();
     }
@@ -253,7 +252,7 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     /** Symfony 8.2 passes true at shutdown, for the pool to close its connection. */
     public function reset(/* bool $shutdown = false */): void
     {
-        $this->tracer = null;
+        $this->resetTracer();
 
         if ($this->pool instanceof ResetInterface) {
             $this->pool->reset(...\func_get_args());
@@ -274,13 +273,15 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
     {
         // Without a minimum duration every operation gets a span, so it can be the parent of what a miss runs.
         if (0 === $this->minDurationMs || Capture::current()?->cache) {
+            $parent = Context::getCurrent();
             $span = $this->getTracer()
                 ->spanBuilder($spanName)
+                ->setParent($parent)
                 ->setSpanKind(SpanKind::KIND_INTERNAL)
                 ->setAttribute('cache.pool', $this->poolName)
                 ->setAttributes($attributes)
                 ->startSpan();
-            $open = OpenSpan::activate($this, $span);
+            $open = OpenSpan::activate($this, $span, parent: $parent);
 
             try {
                 $result = $op();
@@ -337,37 +338,37 @@ class TraceableCachePool implements CacheInterface, AdapterInterface, PruneableI
         $span->end($end);
     }
 
+    /** Preserve custom isEnabled() overrides while resolving the parent only once on built-in pools. */
+    protected function operationContext(string $operation): ?ContextInterface
+    {
+        if (!$this->active) {
+            return null;
+        }
+
+        $parent = $this->builtIn ? $this->enabledContext() : ($this->isEnabled() ? Context::getCurrent() : null);
+        if (null !== $parent && null !== $this->switch && !SwitchDecision::allows($this->switch, 'cache', $operation)) {
+            return null;
+        }
+
+        return $parent;
+    }
+
     protected function isEnabled(): bool
     {
-        if (FiberContext::isUnbound()) {
-            return false;
+        return null !== $this->enabledContext();
+    }
+
+    private function enabledContext(): ?ContextInterface
+    {
+        if (null !== \Fiber::getCurrent() && FiberContext::isUnbound()) {
+            return null;
         }
 
         $context = Context::getCurrent();
-        $parent = Span::fromContext($context);
-
-        return !SampledOut::is($parent)
-            && (!$this->onlyWithParent || ($parent->getContext()->isValid() && !LongRunningCommandSpan::isCurrent($context)))
-            && $this->getTracer()->isEnabled();
-    }
-
-    protected function getTracer(): TracerInterface
-    {
-        if (null !== $this->tracer) {
-            return $this->tracer;
+        if (SampledOut::skipChild($context, $this->onlyWithParent)) {
+            return null;
         }
 
-        $tracer = Globals::tracerProvider()->getTracer(
-            $this->tracerName,
-            OpenTelemetryBundle::version(),
-            OpenTelemetryBundle::SCHEMA_URL,
-        );
-
-        // Only memoize a live tracer, so a noop seen before SDK init isn't pinned.
-        if ($tracer->isEnabled()) {
-            $this->tracer = $tracer;
-        }
-
-        return $tracer;
+        return ($this->tracer ?? $this->getTracer())->isEnabled() ? $context : null;
     }
 }

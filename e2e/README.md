@@ -188,9 +188,17 @@ trusted checkout of the release you are upgrading from.
 
 ```console
 $ composer install
+$ php -d opcache.enable_cli=1 e2e/performance/reuse.php
 $ python3 e2e/performance/check.py /path/to/4.2.1
 $ REQUESTS=100000 KEEP_ALIVE=1 PROTOCOL=http/protobuf bash e2e/worker/run.sh
 ```
+
+The reuse test alternates between sampled and dropped requests 100,000
+times with automatic cycle collection off. It shares a prepared SQLite
+statement, a cache and a Twig extension across requests. Each iteration
+checks the result, span parents, trace IDs, query masking, cache and query
+totals, and release of the root span and context. After warmup, live PHP
+memory must stay within 512 KiB of its first measurement.
 
 The comparison uses the same dependencies for both versions. It serializes
 a Messenger envelope with the older code and checks its parent and trace
@@ -203,17 +211,25 @@ also runs 100,000 requests through a shared Doctrine span limit with PHP
 cycle collection disabled. Every 25,000 requests it checks for retained
 spans and measures live PHP memory.
 
-To measure cache reads and template renders separately, compare two 4.4
-checkouts with the following command. Keep other benchmarks off the host.
+Use a 4.4 or later checkout for the more detailed comparisons. Run them
+on an idle host. The DBAL test times 30 executions of one prepared SQLite
+statement with SQL masking and query diagnostics enabled. It checks the
+results, spans, sanitized text and repeat count. CI compares it with
+`v4.4.0` and allows a 15% median regression.
 
 ```console
-$ python3 e2e/performance/check.py /path/to/earlier-4.4-checkout --cache
+$ python3 e2e/performance/check.py /path/to/4.4.0 --dbal --max-regression 15
+$ python3 e2e/performance/check.py /path/to/4.4.0 --cache
 ```
 
-This runs six alternating rounds at each cache threshold, first 0 ms
+The `--cache` comparison runs six alternating rounds per threshold, first 0 ms
 and then 1 ms. Both runs keep misses, redact keys and check the query
 and cache totals on the main span. The reported times cover 20 cache reads,
 50 Twig renders and the full workload, including 30 database queries.
+
+The [HTTP comparison](comparison/README.md) measures Symfony, Traceway
+and Worldia with isolated Composer installations. It checks span counts,
+parent relationships and worker heap growth in five scenarios.
 
 The long worker test checks live PHP memory between requests. Each
 worker's median over the last 500 requests must stay within 1 MiB of the

@@ -10,7 +10,9 @@ HERE = Path(__file__).resolve().parent
 CURRENT = HERE.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("baseline", type=Path)
-parser.add_argument("--cache", action="store_true", help="Compare 0 and 1 ms cache thresholds on two 4.4 checkouts")
+workloads = parser.add_mutually_exclusive_group()
+workloads.add_argument("--cache", action="store_true", help="Compare 0 and 1 ms cache thresholds on 4.4+ checkouts")
+workloads.add_argument("--dbal", action="store_true", help="Compare sanitized prepared statements with diagnostics on 4.4+ checkouts")
 parser.add_argument("--max-regression", type=int, default=25, help="Allowed median regression in percent")
 args = parser.parse_args()
 BASELINE = args.baseline.resolve()
@@ -23,6 +25,8 @@ run([*PHP, HERE / "upgrade.php", CURRENT, "consume"], input=fixture, check=True)
 
 
 def measure(source, mode, *options):
+    if mode == "dbal":
+        return json.loads(check_output([*PHP, HERE / "dbal.php", source]))
     return json.loads(check_output([*PHP, HERE / "workload.php", source, mode, *options]))
 
 
@@ -39,9 +43,10 @@ if args.cache:
     raise SystemExit(0)
 
 
-bare = median(measure(CURRENT, "bare")["median"] for _ in range(3))
-print(f"Bare workload {bare:.1f} us")
-for mode in ("unsampled", "sampled"):
+bare = None if args.dbal else median(measure(CURRENT, "bare")["median"] for _ in range(3))
+if bare is not None:
+    print(f"Bare workload {bare:.1f} us")
+for mode in (("dbal",) if args.dbal else ("unsampled", "sampled")):
     times = {BASELINE: [], CURRENT: []}
     for i in range(5):
         # Alternate the order to reduce warm-up and clock-speed bias.
@@ -49,7 +54,7 @@ for mode in ("unsampled", "sampled"):
             times[source].append(measure(source, mode))
     before, after = [median(t["median"] for t in values) for values in times.values()]
     p95 = median(t["p95"] for t in times[CURRENT])
-    print(f"{mode}: {before:.1f} -> {after:.1f} us, candidate p95 {p95:.1f} us, "
-          f"over bare {after - bare:+.1f} us")
+    overhead = "" if bare is None else f", over bare {after - bare:+.1f} us"
+    print(f"{mode}: {before:.1f} -> {after:.1f} us, candidate p95 {p95:.1f} us{overhead}")
     if after > (1 + args.max_regression / 100) * before:
         raise SystemExit(f"{mode} median regressed by more than {args.max_regression}%")

@@ -32,7 +32,7 @@ for switches that determine which services Symfony registers. You can use
 
 ## Disabling Automatic Instrumentation
 
-In 4.4, use a literal `false` to remove the automatic subscribers, client
+Use a literal `false` to remove the automatic subscribers, client
 decorators and middleware when Symfony compiles the container.
 
 ```yaml
@@ -46,12 +46,42 @@ tracing and any configured manual metrics services remain available to
 application code. The bundle skips its SDK setup. Composer can still load
 the SDK independently if you set `OTEL_PHP_AUTOLOAD_ENABLED=true`.
 
+## Runtime Switches
+
+In 4.5, keep an integration installed with `enabled` and set `active` to
+control whether it runs. This lets you use the same compiled container
+for deployments with different settings.
+
+```yaml
+# config/packages/open_telemetry.yaml
+open_telemetry:
+    traces:
+        cache:
+            active: '%env(bool:TRACE_CACHE)%'
+        doctrine:
+            active: '%env(bool:TRACE_DBAL)%'
+        twig:
+            active: '%env(bool:TRACE_TWIG)%'
+```
+
+Define all three variables as `1` or `0`, or omit the options you don't
+need. Each `active` option defaults to `true`. Symfony resolves it when
+the service is created. Restart persistent workers after changing the
+environment. An inactive integration skips its tracing work, including
+query diagnostics and cache totals. Independent metrics remain enabled
+if configured. A service removed with `enabled: false` stays absent.
+
+For per-operation decisions within one worker, see the
+[4.5 example](4.5.md#change-tracing-within-a-worker). You can also
+[turn profiling on or off](profiling.md) with `profiling.active`.
+
 ## Find an Option
 
 | Task | Section |
 | --- | --- |
 | Connect to a Collector | [Environment variables][env], [SDK settings][sdk], [outage protection][outage] |
 | Decide which spans to keep | [Tracing][tracing], [sampling][sampling], [performance guide][performance] |
+| Change tracing without rebuilding the container | [Runtime switches](#runtime-switches) |
 | Inspect a request | [Request details][request], [kernel events][kernel], [trace links][links] |
 | Trace dependencies | [HTTP clients][clients], [Doctrine][db], [cache][cache], [Lock](#symfony-lock) |
 | Enable Redis, API Platform, Security, Workflow, RateLimiter or Notifier | [Optional integrations](integrations.md) |
@@ -240,8 +270,25 @@ Span::getCurrent()->setAttribute('catalog.search.field', 'title');
 
 ### Kernel Tracing
 
-Enable `traces.kernel.enabled` to see which part of an HTTP request took time.
-A typical controller that queries the database produces a trace like this.
+Kernel tracing is off by default. In 4.5, use `controller` mode to time
+the controller and see the queries, templates and outgoing calls inside it.
+
+```yaml
+# config/packages/open_telemetry.yaml
+open_telemetry:
+    traces:
+        kernel:
+            enabled: true
+            mode: controller
+```
+
+If a listener returns the response before the controller runs, there is
+no controller span. An [authorized diagnostic request][diagnostics] can
+still capture kernel events when `diagnostics.capture_kernel_events` is on.
+
+Set `mode: full` for the individual kernel events. This is the default
+when you enable kernel tracing, including with `kernel: true`. A typical
+controller that queries the database produces a trace like this.
 
 ```text
 GET /books/{id}
@@ -657,7 +704,7 @@ instrument names, exclusions, custom instruments, temporality and flushing.
 
 ## Diagnostics and Profiling
 
-Both features are opt-in in 4.3. Use [authorized request diagnostics][diagnostics]
+Both features are opt-in. Use [authorized request diagnostics][diagnostics]
 for a single recording request. Use [request profiling][profiles] to sample
 stacks with Excimer and upload them to Pyroscope. Review the separate
 credentials, sampling rates and data limits before enabling either feature.
@@ -694,7 +741,7 @@ host exclusions under `metrics` if you want to suppress both signals.
 
 ## Complete Defaults
 
-These are the defaults for 4.4. Use the smaller examples above
+These are the defaults for 4.5. Use the smaller examples above
 to override individual settings. In particular, a copied `enabled: false`
 keeps an optional section disabled even when you add other options.
 
@@ -716,6 +763,11 @@ open_telemetry:
         capture_ai_content: false
     profiling:
         enabled: false
+        active: true
+        transport: null
+        async: false
+        max_in_flight: 4
+        upload_deadline_ms: 5
         endpoint: ''
         application: symfony
         request_rate: 0.0
@@ -789,6 +841,7 @@ open_telemetry:
             enabled: false
         doctrine:
             enabled: true
+            active: true
             connections: []
             record_statements: false
             only_with_parent: true
@@ -804,6 +857,7 @@ open_telemetry:
                 max_events: 16
         cache:
             enabled: true
+            active: true
             psr6: false
             redact_keys: true
             misses_are_spans: false
@@ -812,6 +866,7 @@ open_telemetry:
             min_duration_ms: 0
         twig:
             enabled: true
+            active: true
             excluded_templates: []
         scheduler:
             enabled: true
@@ -828,6 +883,7 @@ open_telemetry:
             max_content_length: 4096
         kernel:
             enabled: false
+            mode: full
         mailer:
             enabled: true
             record_subject: false
@@ -917,5 +973,5 @@ open_telemetry:
 [brokers]: 4.3.md#messenger
 [sql]: https://google.github.io/sqlcommenter/spec/
 [ai-metrics]: metrics.md#symfony-ai
-[profiles]: 4.3.md#request-profiling
+[profiles]: profiling.md
 [upgrade]: 4.3.md#before-upgrading

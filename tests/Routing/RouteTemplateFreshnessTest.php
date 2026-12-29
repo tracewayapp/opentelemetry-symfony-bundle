@@ -31,6 +31,10 @@ final class RouteTemplateFreshnessTest extends TestCase
         $routesFile = tempnam(sys_get_temp_dir(), 'otel-routes');
         self::assertIsString($routesFile);
         $this->routesFile = $routesFile;
+
+        // The resource must predate both dumps, even on filesystems with one-second timestamps.
+        self::assertTrue(touch($this->routesFile, time() - 60));
+        clearstatcache(true, $this->routesFile);
     }
 
     protected function tearDown(): void
@@ -77,6 +81,18 @@ final class RouteTemplateFreshnessTest extends TestCase
         self::assertSame('/old/{id}', $resolver->resolve($this->request()), 'freshness is a debug-only cost; in prod the deploy re-runs the warmer');
     }
 
+    public function testDebugRechecksTheSameDumpWhenTheRoutesChangeBetweenRequests(): void
+    {
+        $this->warmDumpFor('/old/{id}');
+        $resolver = new RouteTemplateResolver($this->routerFor('/new/{id}'), $this->cacheDir, null, true);
+        self::assertSame('/old/{id}', $resolver->resolve($this->request()));
+
+        $this->touchRoutesFile();
+        $resolver->reset();
+
+        self::assertSame('/new/{id}', $resolver->resolve($this->request()));
+    }
+
     public function testDebugRereadsTheDumpAfterReset(): void
     {
         $this->warmDumpFor('/old/{id}');
@@ -117,8 +133,8 @@ final class RouteTemplateFreshnessTest extends TestCase
 
     private function touchRoutesFile(): void
     {
-        // The meta file stores the dump's mtime; move the resource past it.
-        touch($this->routesFile, time() + 10);
+        // Give the edited resource a timestamp strictly newer than the dump.
+        self::assertTrue(touch($this->routesFile, time() + 60));
         clearstatcache(true, $this->routesFile);
     }
 

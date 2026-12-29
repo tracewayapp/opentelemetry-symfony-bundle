@@ -147,7 +147,9 @@ before recording additional data.
 | Move from Worldia | [Migration guide](docs/migrating-from-worldia.md) |
 | Check a deployment or send test traces, metrics and logs | [CLI diagnostics](docs/doctor.md) |
 | Upgrade from 4.2.1 | [4.3 upgrade guide][upgrade] |
-| Prepare for 4.4 | [What's new and verification results](docs/4.4.md) |
+| Upgrade to 4.4 | [What's new and verification results](docs/4.4.md) |
+| Try controller tracing and runtime switches in 4.5 | [4.5 guide and measurements](docs/4.5.md) |
+| Profile a request or customize uploads | [Excimer and Pyroscope](docs/profiling.md) |
 
 The documentation on this branch includes unreleased changes. If you use a
 published version, select its Git tag or check the [release history][changes].
@@ -161,7 +163,7 @@ through the [private reporting process][security].
 The bundle is available under the [MIT license][license].
 
 [otel]: https://opentelemetry.io/docs/languages/php/
-[demo]: e2e/README.md#local-grafana-demo
+[demo]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md#local-grafana-demo
 [doctor]: docs/doctor.md
 [privacy]: docs/configuration.md#what-leaves-your-application
 [docs]: docs/index.md
@@ -173,8 +175,8 @@ The bundle is available under the [MIT license][license].
 [performance]: docs/performance.md
 [semconv]: docs/semantic-conventions.md
 [upgrade]: docs/4.3.md
-[changes]: CHANGELOG.md
-[contribute]: CONTRIBUTING.md
+[changes]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CHANGELOG.md
+[contribute]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CONTRIBUTING.md
 [discord]: https://discord.gg/9tPn2SB3
 [security]: SECURITY.md
 [license]: LICENSE

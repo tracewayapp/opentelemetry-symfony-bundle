@@ -4,19 +4,25 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Tests\Doctrine\Middleware;
 
+use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Driver as DriverInterface;
 use Doctrine\DBAL\Driver\Connection;
 use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\DriverManager;
 use OpenTelemetry\API\Globals;
 use PHPUnit\Framework\TestCase;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\DbSpanBudget;
+use Traceway\OpenTelemetryBundle\Doctrine\Middleware\MeteredMiddleware;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\QueryDiagnostics;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableDriver;
 use Traceway\OpenTelemetryBundle\Doctrine\Middleware\TraceableMiddleware;
 use Traceway\OpenTelemetryBundle\FiberContext;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\MainSpan;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
+use Traceway\OpenTelemetryBundle\Util\Redaction;
 
 final class TraceableMiddlewareTest extends TestCase
 {
@@ -40,6 +46,177 @@ final class TraceableMiddlewareTest extends TestCase
         $result = $middleware->wrap($inner);
 
         self::assertInstanceOf(TraceableDriver::class, $result);
+    }
+
+    public function testInactiveMiddlewareLeavesTheDriverUntouched(): void
+    {
+        $driver = $this->createStub(DriverInterface::class);
+        $switch = $this->createMock(InstrumentationSwitchInterface::class);
+        $switch->expects(self::never())->method('isActive');
+        $middleware = new TraceableMiddleware(active: false, switch: $switch);
+
+        self::assertSame($driver, $middleware->wrap($driver));
+    }
+
+    public function testSkippingTracesDoesNotSuppressIndependentDatabaseMetrics(): void
+    {
+        $inner = $this->createStub(Connection::class);
+        $inner->method('exec')->willReturn(1);
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willReturn($inner);
+        $metered = (new MeteredMiddleware('test'))->wrap($driver);
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturn(false);
+        $wrapped = (new TraceableMiddleware(switch: $switch))->wrap($metered);
+
+        self::assertSame(1, $wrapped->connect(['driver' => 'pdo_sqlite'])->exec('UPDATE items SET amount = 1'));
+        self::assertSame([], $this->exporter->getSpans());
+        $points = [...$this->collectMetrics()['db.client.operation.duration']->data->dataPoints];
+        self::assertCount(1, $points);
+        self::assertSame('UPDATE', $points[0]->attributes->get('db.operation.name'));
+    }
+
+    public function testEachStatementExecutionUsesTheCurrentDecisionAndOnlyApprovedWorkIsRecorded(): void
+    {
+        $operations = [];
+        $enabled = false;
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturnCallback(static function (string $integration, string $operation) use (&$operations, &$enabled): bool {
+            $operations[] = $integration.'.'.$operation;
+
+            return $enabled;
+        });
+        $middleware = new TraceableMiddleware(
+            maxSpansPerTrace: 2,
+            propagateContext: true,
+            diagnostics: new QueryDiagnostics(slowQueryMs: 0),
+            switch: $switch,
+        );
+        $statement = $this->createStub(Statement::class);
+        $statement->method('execute')->willReturn($this->createStub(DriverInterface\Result::class));
+        $inner = $this->createMock(Connection::class);
+        $inner->expects(self::once())->method('prepare')->with('SELECT 1')->willReturn($statement);
+        $inner->expects(self::once())->method('query')->with('SELECT 2')->willReturn($this->createStub(DriverInterface\Result::class));
+        $inner->expects(self::once())->method('exec')->with(self::stringContains("/*traceparent='"))->willReturn(1);
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willReturn($inner);
+
+        $this->inRequest(static function () use ($driver, $middleware, &$enabled): void {
+            (new Capture(false, false, null, 10))->attach(MainSpan::current());
+            $connection = $middleware->wrap($driver)->connect([]);
+            $statement = $connection->prepare('SELECT 1');
+            $statement->execute();
+            $connection->query('SELECT 2');
+            $connection->beginTransaction();
+            $connection->commit();
+            $connection->beginTransaction();
+            $connection->rollBack();
+            $enabled = true;
+            $statement->execute();
+            self::assertSame(1, $connection->exec('UPDATE items SET amount = 3'));
+            $enabled = false;
+            $statement->execute();
+        });
+
+        self::assertSame([
+            'doctrine.prepare', 'doctrine.execute', 'doctrine.query',
+            'doctrine.begin', 'doctrine.commit', 'doctrine.begin', 'doctrine.rollback',
+            'doctrine.execute', 'doctrine.exec', 'doctrine.execute',
+        ], $operations);
+        $spans = $this->exporter->getSpans();
+        self::assertCount(3, $spans);
+        self::assertSame('SELECT 1', $spans[0]->getAttributes()->get('db.query.text'));
+        self::assertSame('UPDATE items SET amount = 3', $spans[1]->getAttributes()->get('db.query.text'));
+        self::assertSame(2, $spans[2]->getAttributes()->get('traceway.db.query.count'));
+        self::assertSame(2, $spans[2]->getAttributes()->get('traceway.db.query.slow_count'));
+        self::assertNull($spans[2]->getAttributes()->get(DbSpanBudget::DROPPED_ATTRIBUTE));
+        self::assertCount(4, $spans[2]->getEvents(), 'Only the two enabled queries produce capture and slow-query events.');
+    }
+
+    public function testSwitchReadingFromTheSameConnectionDoesNotBreakRollback(): void
+    {
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willReturnCallback(static function () use (&$db): bool {
+            return 1 === (int) $db->fetchOne('SELECT 1');
+        });
+        $config = new Configuration();
+        $config->setAutoCommit(false);
+        $config->setMiddlewares([new TraceableMiddleware(switch: $switch)]);
+        $db = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true], $config);
+        try {
+            $db->executeStatement('CREATE TABLE orders (id INTEGER)');
+            $db->commit();
+            $db->executeStatement('INSERT INTO orders VALUES (1)');
+            $db->rollBack();
+
+            self::assertSame(0, (int) $db->fetchOne('SELECT COUNT(*) FROM orders'));
+            self::assertSame(1, $db->getTransactionNestingLevel());
+            self::assertTrue($db->getNativeConnection()->inTransaction());
+        } finally {
+            $db->close();
+            $db = null;
+        }
+    }
+
+    public function testSwitchCannotReopenAFailedConnectionBeforeTheCallerHandlesTheFailure(): void
+    {
+        $attempts = 0;
+        $error = new \RuntimeException('Connection failed');
+        $connection = $this->createStub(Connection::class);
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willReturnCallback(static function () use (&$attempts, $error, $connection): Connection {
+            if (1 === ++$attempts) {
+                throw $error;
+            }
+
+            return $connection;
+        });
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $nested = null;
+        $middleware = new TraceableMiddleware(switch: $switch);
+        $wrapped = $middleware->wrap($driver);
+        $other = $middleware->wrap($driver);
+        $switch->method('isActive')->willReturnCallback(static function () use ($wrapped, $other, &$nested): bool {
+            // Neither another driver nor a separate execution of this driver is a recursive retry.
+            $other->connect([]);
+            (new \Fiber(static fn (): Connection => $wrapped->connect([])))->start();
+            try {
+                $wrapped->connect([]);
+            } catch (\Throwable $e) {
+                $nested = $e;
+            }
+
+            return true;
+        });
+
+        try {
+            $wrapped->connect([]);
+            self::fail('Expected the original connection failure.');
+        } catch (\RuntimeException $e) {
+            self::assertSame($error, $e);
+        }
+        self::assertSame(3, $attempts);
+        self::assertSame($error, $nested);
+        $wrapped->connect([]);
+        self::assertSame(4, $attempts);
+    }
+
+    public function testFailingSwitchCannotMaskADriverException(): void
+    {
+        $switch = $this->createStub(InstrumentationSwitchInterface::class);
+        $switch->method('isActive')->willThrowException(new \LogicException('Feature service offline'));
+        $middleware = new TraceableMiddleware(propagateContext: true, switch: $switch);
+        $error = new \RuntimeException('Driver exception');
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('connect')->willThrowException($error);
+
+        try {
+            $middleware->wrap($driver)->connect([]);
+            self::fail('Expected a driver exception.');
+        } catch (\RuntimeException $e) {
+            self::assertSame($error, $e);
+        }
+        self::assertSame([], $this->exporter->getSpans());
     }
 
     public function testMaxSpansPerTraceCapsStatementsUnderOneTrace(): void
@@ -161,6 +338,37 @@ final class TraceableMiddlewareTest extends TestCase
         $this->setUpOTel();
         $statement->execute();
         self::assertCount(1, $this->exporter->getSpans());
+    }
+
+    public function testRepeatedExecutionReusesOnlySqlMetadataBetweenRequests(): void
+    {
+        $connection = $this->connect(new TraceableMiddleware(
+            sanitizeStatements: true,
+            diagnostics: new QueryDiagnostics(repeatThreshold: 2),
+        ));
+        $statement = $connection->prepare("SELECT * FROM items WHERE id = ? AND label = 'private'");
+        try {
+            foreach ([false, true, false] as $redacted) {
+                Redaction::configure($redacted ? ['db.query.text'] : []);
+                $this->inRequest(static function () use ($statement, &$weak): void {
+                    $weak = \WeakReference::create(MainSpan::current());
+                    $statement->execute();
+                    $statement->execute();
+                });
+                [$first, $second, $request] = $this->exporter->getStorage()->exchangeArray([]);
+                self::assertSame(2, $request->getAttributes()->get('traceway.db.query.max_repeat_count'));
+                self::assertSame(1, $request->getAttributes()->get('traceway.db.query.repeated_patterns'));
+                foreach ([$first, $second] as $query) {
+                    self::assertSame($request->getSpanId(), $query->getParentSpanId());
+                    self::assertSame(1, $query->getAttributes()->get('traceway.db.query.pattern'));
+                    self::assertSame($redacted ? 'REDACTED' : 'SELECT * FROM items WHERE id = ? AND label = ?', $query->getAttributes()->get('db.query.text'));
+                }
+                unset($first, $second, $query, $request);
+                self::assertNull($weak->get());
+            }
+        } finally {
+            Redaction::configure([]);
+        }
     }
 
     private function connect(TraceableMiddleware $middleware): Connection

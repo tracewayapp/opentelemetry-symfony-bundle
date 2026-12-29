@@ -40,6 +40,7 @@ use Traceway\OpenTelemetryBundle\EventSubscriber\OtelLoggerFlushSubscriber;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OtelMetricsFlushSubscriber;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OtelTracesFlushSubscriber;
 use Traceway\OpenTelemetryBundle\EventSubscriber\SchedulerSubscriber;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Instrumentation\InternalOperation;
 use Traceway\OpenTelemetryBundle\Instrumentation\PolicySampler;
 use Traceway\OpenTelemetryBundle\Instrumentation\SpanAttributeProviderInterface;
@@ -62,6 +63,7 @@ use Traceway\OpenTelemetryBundle\Metrics\MetricFlusherInterface;
 use Traceway\OpenTelemetryBundle\Monolog\OtelLogHandler;
 use Traceway\OpenTelemetryBundle\Monolog\TraceContextProcessor;
 use Traceway\OpenTelemetryBundle\Notifier\TraceableNotifier;
+use Traceway\OpenTelemetryBundle\Profiling\ProfilingServices;
 use Traceway\OpenTelemetryBundle\Sdk\SdkBootstrapper;
 use Traceway\OpenTelemetryBundle\Twig\OpenTelemetryTwigExtension;
 use Traceway\OpenTelemetryBundle\Twig\TraceExtension;
@@ -72,14 +74,14 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 {
     public function prepend(ContainerBuilder $container): void
     {
-        $configs = $container->getExtensionConfig($this->getAlias());
+        $configs = self::withoutRuntimeFlags($container->getExtensionConfig($this->getAlias()));
 
         try {
             /** @var array{enabled: bool, logs: array{export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}} $config */
             $config = $this->processConfiguration(new Configuration(), $configs);
         } catch (\Symfony\Component\Config\Definition\Exception\InvalidTypeException $e) {
             if ($this->containsEnvPlaceholder($configs)) {
-                throw new \LogicException('The "open_telemetry" configuration is consumed at compile time to wire services, so "%env()%" placeholders are not supported for its options. Use plain values (per-environment config files) instead.', 0, $e);
+                throw new \LogicException('Environment placeholders are not supported for compile-time switches. Use literal values for "enabled" or a boolean environment variable for a supported "active" option.', 0, $e);
             }
 
             throw $e;
@@ -117,7 +119,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
     public function load(array $configs, ContainerBuilder $container): void
     {
         $configuration = new Configuration();
-        /** @var array{enabled: bool, privacy: array{redacted_fields: list<string>}, diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, baggage: array{enabled: bool, allowed_keys: list<string>, max_entries: int, max_value_bytes: int, max_bytes: int}, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, lock: array{enabled: bool}, api_platform: array{enabled: bool}, workflow: array{enabled: bool}, security: array{enabled: bool}, redis: array{enabled: bool, clients: list<string>}, rate_limiter: array{enabled: bool}, notifier: array{enabled: bool}, doctrine: array{connections: list<string>, enabled: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int, diagnostics: array{enabled: bool, repeat_threshold: int, slow_query_ms: int, max_patterns: int, max_events: int}}, cache: array{enabled: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int, included_routes: list<string>, included_commands: list<string>, included_messages: list<string>, excluded_routes: list<string>, excluded_commands: list<string>, excluded_messages: list<string>, excluded_content: list<string>}, kernel: array{enabled: bool}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>, worker: bool}, doctrine: array{connections: list<string>, enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
+        /** @var array{enabled: bool, privacy: array{redacted_fields: list<string>}, diagnostics: array{enabled:bool, token:string, max_per_minute:int, max_statements:int, capture_kernel_events:bool, capture_cache:bool, capture_ai_content:bool}, profiling: array{enabled:bool, active:bool, transport:?string, async:bool, max_in_flight:int, upload_deadline_ms:int, endpoint:string, application:string, request_rate:float, clock:string, frequency:int, max_depth:int, max_samples:int, timeout_ms:int}, legacy_messaging_system: bool, traces: array{enabled: bool, baggage: array{enabled: bool, allowed_keys: list<string>, max_entries: int, max_value_bytes: int, max_bytes: int}, propagator: string, id_generator: string, tracer_name: string, excluded_paths: list<string>, record_client_ip: bool, record_user_id: bool, captured_request_headers: list<string>, captured_response_headers: list<string>, redacted_query_parameters: list<string>, trace_url: ?string, span_processors: list<string>, max_spans_per_trace: int, sampling_voters: list<string>, sampler: ?string, flush: array{enabled: bool}, error_status_threshold: int, record_exception_min_status: int, console: array{enabled: bool, excluded_commands: list<string>, record_arguments: bool, trace_long_running_commands: bool}, http_client: array{enabled: bool, excluded_hosts: list<string>, excluded_services: list<string>, captured_request_headers: list<string>, captured_response_headers: list<string>, propagate_to: list<string>, psr18: bool, guzzle: bool}, messenger: array{enabled: bool, consumer_id: ?string, record_routing_key: bool, root_spans: bool, all_buses: bool, excluded_messages: list<string>}, lock: array{enabled: bool}, api_platform: array{enabled: bool}, workflow: array{enabled: bool}, security: array{enabled: bool}, redis: array{enabled: bool, clients: list<string>}, rate_limiter: array{enabled: bool}, notifier: array{enabled: bool}, doctrine: array{connections: list<string>, enabled: bool, active: bool, record_statements: bool|'sanitized', only_with_parent: bool, max_spans_per_trace: int, min_duration_ms: int, propagate_context: bool, max_statement_length: int, diagnostics: array{enabled: bool, repeat_threshold: int, slow_query_ms: int, max_patterns: int, max_events: int}}, cache: array{enabled: bool, active: bool, psr6: bool, redact_keys: bool, misses_are_spans: bool, excluded_pools: list<string>, only_with_parent: bool, min_duration_ms: int}, twig: array{enabled: bool, active: bool, excluded_templates: list<string>}, scheduler: array{enabled: bool}, mailer: array{enabled: bool, record_subject: bool}, ai: array{enabled: bool, record_content: bool, max_content_length: int, included_routes: list<string>, included_commands: list<string>, included_messages: list<string>, excluded_routes: list<string>, excluded_commands: list<string>, excluded_messages: list<string>, excluded_content: list<string>}, kernel: array{enabled: bool, mode: 'full'|'controller'}}, metrics: array{enabled: bool, health: bool, meter_name: string, temporality: ?string, flush: array{enabled: bool, interval: int|float|null}, messenger: array{enabled: bool, all_buses: bool, excluded_queues: list<string>, worker: bool}, doctrine: array{connections: list<string>, enabled: bool}, http_server: array{enabled: bool, excluded_paths: list<string>}, http_client: array{enabled: bool, excluded_hosts: list<string>}, ai: array{enabled: bool}, mailer: array{enabled: bool}}, logs: array{correlation: array{enabled: bool}, export: array{enabled: bool, level: string, capture_code_attributes: bool, unprefixed_attributes: bool, excluded_http_codes: list<int>, excluded_channels: list<string>}}, sdk: array{enabled: bool, autoload_enabled: bool, use_putenv: bool, resource_attributes: array<string, scalar|null>, exporter_otlp_headers: array<string, scalar|null>, outage_protection: array{enabled: bool, max_retries: int, cooldown: int}}} $config */
         $config = $this->processConfiguration($configuration, $configs);
 
         $container->setParameter('open_telemetry.enabled', $config['enabled']);
@@ -315,6 +317,8 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
 
         if ($tracingEnabled && $traces['doctrine']['enabled'] && $this->isDoctrineAvailable()) {
             $definition = new Definition(DoctrineTraceableMiddleware::class);
+            $definition->setArgument('$active', $traces['doctrine']['active']);
+            $definition->setArgument('$switch', new Reference(InstrumentationSwitchInterface::class, ContainerInterface::NULL_ON_INVALID_REFERENCE));
             $definition->setArgument('$tracerName', $tracerName);
             $definition->setArgument('$recordStatements', false !== $traces['doctrine']['record_statements']);
             $definition->setArgument('$sanitizeStatements', 'sanitized' === $traces['doctrine']['record_statements']);
@@ -339,7 +343,7 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         }
 
         $cacheEnabled = $tracingEnabled && $traces['cache']['enabled'] && $this->isCacheAvailable();
-        foreach (['psr6', 'redact_keys', 'misses_are_spans'] as $option) {
+        foreach (['active', 'psr6', 'redact_keys', 'misses_are_spans'] as $option) {
             $container->setParameter('open_telemetry.cache_'.$option, $traces['cache'][$option]);
         }
         $container->setParameter('open_telemetry.cache_enabled', $cacheEnabled);
@@ -353,6 +357,8 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             /** @var string[] $twigExcluded */
             $twigExcluded = $traces['twig']['excluded_templates'];
             $twigExtDef = new Definition(OpenTelemetryTwigExtension::class);
+            $twigExtDef->setArgument('$active', $traces['twig']['active']);
+            $twigExtDef->setArgument('$switch', new Reference(InstrumentationSwitchInterface::class, ContainerInterface::NULL_ON_INVALID_REFERENCE));
             $twigExtDef->setArgument('$tracerName', $tracerName);
             $twigExtDef->setArgument('$excludedTemplates', $twigExcluded);
             $twigExtDef->addTag('twig.extension');
@@ -395,6 +401,9 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             $subscriber = new Definition(DiagnosticsSubscriber::class, [
                 '%kernel.cache_dir%', $diagnostics, $profiling, $ai['excluded_content'],
             ]);
+            if ($profiling['enabled']) {
+                ProfilingServices::register($container, $subscriber, $profiling);
+            }
             $subscriber->addTag('kernel.event_subscriber');
             $subscriber->addTag('kernel.reset', ['method' => 'reset']);
             self::register($container, 'open_telemetry.diagnostics', $subscriber);
@@ -404,6 +413,8 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
             // Priority 1 places it inside the profiler's debug.event_dispatcher (priority 0), which keeps seeing every listener.
             $kernelDef = new Definition(TraceableEventDispatcher::class);
             $kernelDef->setDecoratedService('event_dispatcher', null, 1, ContainerInterface::IGNORE_ON_INVALID_REFERENCE);
+            $kernelDef->setArgument('$mode', $traces['kernel']['mode']);
+            $kernelDef->setArgument('$captureKernelEvents', $diagnostics['enabled'] && $diagnostics['capture_kernel_events']);
             $kernelDef->setArgument('$onDemandOnly', !$traces['kernel']['enabled']);
             $kernelDef->setArgument('$dispatcher', new Reference('.inner'));
             $kernelDef->setArgument('$tracerName', $tracerName);
@@ -581,6 +592,37 @@ final class OpenTelemetryExtension extends Extension implements PrependExtension
         }
 
         return array_values(array_unique([...$console['excluded_commands'], ...ConsoleSubscriber::LONG_RUNNING_COMMANDS]));
+    }
+
+    /**
+     * Symfony 8.2 allows a non-array value at the root of an extension.
+     * During prepend(), runtime flags are still raw environment placeholders.
+     * They do not affect Monolog wiring. Symfony validates them in load().
+     *
+     * @param array<mixed> $configs
+     *
+     * @return array<mixed>
+     */
+    private static function withoutRuntimeFlags(array $configs): array
+    {
+        foreach ($configs as $index => $values) {
+            if (!\is_array($values)) {
+                continue;
+            }
+            if (\is_array($values['profiling'] ?? null)) {
+                unset($values['profiling']['active']);
+            }
+            if (\is_array($values['traces'] ?? null)) {
+                foreach (['cache', 'doctrine', 'twig'] as $integration) {
+                    if (\is_array($values['traces'][$integration] ?? null)) {
+                        unset($values['traces'][$integration]['active']);
+                    }
+                }
+            }
+            $configs[$index] = $values;
+        }
+
+        return $configs;
     }
 
     private function containsEnvPlaceholder(mixed $value): bool

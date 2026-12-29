@@ -56,6 +56,39 @@ final class ConfigurationTest extends TestCase
         $this->process([['profiling' => true]]);
     }
 
+    #[DataProvider('invalidRuntimeOptions')]
+    public function testInvalidRuntimeOptionsAreRejected(array $options): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->process([$options]);
+    }
+
+    public static function invalidRuntimeOptions(): iterable
+    {
+        yield 'unknown kernel mode' => [['traces' => ['kernel' => ['mode' => 'minimal']]]];
+        yield 'cache requires a boolean' => [['traces' => ['cache' => ['active' => 'no']]]];
+        foreach (['max_in_flight' => [0, 17], 'upload_deadline_ms' => [0, 101], 'transport' => [false, ' ']] as $option => $cases) {
+            foreach ($cases as $case) {
+                yield $option.' '.var_export($case, true) => [['profiling' => ['endpoint' => 'https://profiles.example.org', $option => $case]]];
+            }
+        }
+    }
+
+    public function testControllerModeAndCustomProfilingTransportAreOptIn(): void
+    {
+        $config = $this->process([[
+            'traces' => ['kernel' => ['mode' => 'controller']],
+            'profiling' => ['transport' => 'app.profile_uploader'],
+        ]]);
+
+        self::assertTrue($config['traces']['kernel']['enabled']);
+        self::assertSame('controller', $config['traces']['kernel']['mode']);
+        self::assertTrue($config['profiling']['enabled']);
+        self::assertFalse($config['profiling']['async']);
+        self::assertSame('app.profile_uploader', $config['profiling']['transport']);
+        self::assertSame('full', $this->process([['traces' => ['kernel' => true]]])['traces']['kernel']['mode']);
+    }
+
     public function testDefaults(): void
     {
         $config = $this->process([]);

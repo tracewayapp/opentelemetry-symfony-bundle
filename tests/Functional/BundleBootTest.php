@@ -13,6 +13,8 @@ use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOnSampler;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\MonologBundle\MonologBundle;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -39,6 +41,9 @@ use Traceway\OpenTelemetryBundle\Tracing;
 use Traceway\OpenTelemetryBundle\TracingInterface;
 use Traceway\OpenTelemetryBundle\XRay\XRayBootstrapper;
 
+// PHP keeps each compiled Symfony container class loaded until its process exits.
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class BundleBootTest extends TestCase
 {
     private ?OpenTelemetryTestKernel $kernel = null;

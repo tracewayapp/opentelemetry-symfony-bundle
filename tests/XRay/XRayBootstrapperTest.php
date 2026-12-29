@@ -27,13 +27,6 @@ final class XRayBootstrapperTest extends TestCase
         Globals::reset();
     }
 
-    public function testConstructorThrowsWhenContribAwsMissing(): void
-    {
-        // This test is only meaningful when the package is absent.
-        // When installed, the constructor succeeds — we just skip it above.
-        $this->markTestSkipped('open-telemetry/contrib-aws is installed; the error path is not reachable.');
-    }
-
     public function testXRayPropagatorIsRegisteredAsGlobal(): void
     {
         new XRayBootstrapper('xray', 'default');

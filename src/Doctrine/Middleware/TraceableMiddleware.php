@@ -6,6 +6,7 @@ namespace Traceway\OpenTelemetryBundle\Doctrine\Middleware;
 
 use Doctrine\DBAL\Driver as DriverInterface;
 use Doctrine\DBAL\Driver\Middleware;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 
 final class TraceableMiddleware implements Middleware
 {
@@ -25,12 +26,18 @@ final class TraceableMiddleware implements Middleware
         private readonly bool $propagateContext = false,
         private readonly int $maxStatementLength = 0,
         private readonly ?QueryDiagnostics $diagnostics = null,
+        private readonly bool $active = true,
+        private readonly ?InstrumentationSwitchInterface $switch = null,
     ) {
         $this->spanBudget = $spanBudget ?? ($maxSpansPerTrace > 0 ? new DbSpanBudget($maxSpansPerTrace) : null);
     }
 
     public function wrap(DriverInterface $driver): DriverInterface
     {
+        if (!$this->active) {
+            return $driver;
+        }
+
         return new TraceableDriver(
             $driver,
             $this->tracerName,
@@ -42,6 +49,7 @@ final class TraceableMiddleware implements Middleware
             $this->propagateContext,
             $this->maxStatementLength,
             $this->diagnostics,
+            $this->switch,
         );
     }
 }

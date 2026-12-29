@@ -1,7 +1,7 @@
 # Migrating from Worldia InstrumentationBundle
 
 Use this guide when moving a Symfony application from
-[Worldia 3.15.0][worldia] to Traceway 4.4.0. Start with one staging
+[Worldia 3.15.0][worldia] to Traceway 4.5. Start with one staging
 instance and keep a copy of its original configuration and lock file.
 
 ## Record a Baseline
@@ -33,9 +33,9 @@ keys under `open_telemetry` unless it names an environment variable.
 | `tracing.http.propagate_by_default` | Set `traces.http_client.propagate_to` to the hosts that may receive trace headers. An empty list permits all hosts. |
 | `baggage.enabled` | Select [baggage keys and hosts](diagnostics.md#share-a-value-with-a-downstream-service). Test outgoing headers and queued messages. |
 | `tracing.doctrine.instrumentation`, `tracing.doctrine.propagation` | Review `traces.doctrine.enabled` and `propagate_context`. Query tracing defaults to on. SQL comments and query text default to off. |
-| `tracing.cache` | Cache tracing defaults to on. Choose `excluded_pools`, `min_duration_ms` and `misses_are_spans`. Recheck pool selection and volume. |
+| `tracing.cache` | Set `traces.cache.active` for a [runtime switch](configuration.md#runtime-switches). Choose `excluded_pools`, `min_duration_ms` and `misses_are_spans`. Recheck pool selection and volume. |
 | `tracing.ai.content` | Leave capture off until you have reviewed [content filters](diagnostics.md#capture-ai-content-for-selected-operations). Traceway limits text in bytes. |
-| `on_demand`, `profiling` | Configure [one-request diagnostics and profiling](4.3.md) separately. Rotate the token and update the request header used by operators. |
+| `on_demand`, `profiling` | Configure [one-request diagnostics](4.3.md#authorized-request-diagnostics) and [profiling](profiling.md) separately. Rotate the token and update the request header used by operators. |
 | `logging` | Log correlation defaults to on. Enable `logs.export` explicitly to send Monolog records over OTLP. |
 | `metrics.request`, `metrics.message` | Enable `metrics.enabled` and select `http_server` and `messenger`. Review `metrics.flush.interval` for persistent workers. |
 
@@ -47,6 +47,9 @@ instrumentation off can start with the following settings.
 open_telemetry:
     traces:
         excluded_paths: ['/_fragment', '/_profiler', '/_wdt']
+        kernel:
+            enabled: true
+            mode: controller
         console:
             excluded_commands: ['cache:clear', 'assets:install']
         doctrine: false
@@ -77,8 +80,10 @@ $ php bin/console traceway:test-export --signal=all --skip-network
 Repeat the baseline requests and compare trace parents, route names,
 status codes, recording volume and sensitive fields. Update dashboards
 for the [attribute names](semantic-conventions.md) and [metric units](metrics.md).
-A controller span depends on kernel tracing. Check useful work per request
-as well as total span count.
+The example keeps a controller span. Its name comes from the resolved
+callable, so update filters that expect `sf.controller.main`. Compare the
+[span coverage and timings][comparison] for the routes
+you use most.
 
 The bundles use different Messenger stamps. Test pending messages in a
 staging queue before mixing producers and consumers. Drain incompatible
@@ -90,3 +95,4 @@ memory and Collector rejection rates over the same interval. Keep the old
 build available until the comparison is complete.
 
 [worldia]: https://github.com/worldia/instrumentation-bundle/blob/3.15.0/docs/config-reference.md
+[comparison]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/comparison/README.md

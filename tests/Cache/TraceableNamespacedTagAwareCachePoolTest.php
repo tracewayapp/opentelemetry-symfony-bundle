@@ -9,6 +9,7 @@ use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Cache\Adapter\TagAwareAdapter;
 use Symfony\Contracts\Cache\NamespacedPoolInterface;
 use Traceway\OpenTelemetryBundle\Cache\TraceableNamespacedTagAwareCachePool;
+use Traceway\OpenTelemetryBundle\Instrumentation\InstrumentationSwitchInterface;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class TraceableNamespacedTagAwareCachePoolTest extends TestCase
@@ -46,5 +47,15 @@ final class TraceableNamespacedTagAwareCachePoolTest extends TestCase
 
         $users->invalidateTags(['t']);
         self::assertContains('cache.get', array_map(static fn ($s): string => $s->getName(), $this->exporter->getSpans()));
+    }
+
+    public function testDerivedTagAwarePoolKeepsTheSwitch(): void
+    {
+        $switch = $this->createMock(InstrumentationSwitchInterface::class);
+        $switch->expects(self::once())->method('isActive')->with('cache', 'invalidate_tags')->willReturn(false);
+        $pool = new TraceableNamespacedTagAwareCachePool(new TagAwareAdapter(new ArrayAdapter()), 'test', 'app', switch: $switch);
+
+        self::assertTrue($pool->withSubNamespace('users')->invalidateTags(['private']));
+        self::assertSame([], $this->exporter->getSpans());
     }
 }

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Traceway\OpenTelemetryBundle\Instrumentation;
 
-use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SemConv\Attributes\ErrorAttributes;
@@ -89,14 +88,13 @@ final class InternalOperation
 
         try {
             $context = Context::getCurrent();
-            $parent = Span::fromContext($context);
-            if (!$parent->getContext()->isValid() || SampledOut::is($parent) || LongRunningCommandSpan::isCurrent($context) || !$this->isEnabled()) {
+            if (SampledOut::skipChild($context, true) || !($tracer = $this->tracer ?? $this->getTracer())->isEnabled()) {
                 return null;
             }
 
-            $span = $this->getTracer()->spanBuilder($name)->setAttributes($attributes)->startSpan();
+            $span = $tracer->spanBuilder($name)->setParent($context)->setAttributes($attributes)->startSpan();
 
-            return OpenSpan::activate($this, $span);
+            return OpenSpan::activate($this, $span, parent: $context);
         } catch (\Throwable) {
             Health::record('instrumentation.start.failure');
 

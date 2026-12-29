@@ -12,11 +12,13 @@ use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver;
 use Symfony\Component\HttpKernel\Controller\ControllerReference;
 use Symfony\Component\HttpKernel\Controller\ControllerResolver;
@@ -25,6 +27,8 @@ use Symfony\Component\HttpKernel\Event\ControllerEvent;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Fragment\InlineFragmentRenderer;
@@ -32,6 +36,7 @@ use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Contracts\EventDispatcher\Event;
+use Traceway\OpenTelemetryBundle\Diagnostics\Capture;
 use Traceway\OpenTelemetryBundle\EventDispatcher\TraceableEventDispatcher;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
@@ -55,8 +60,13 @@ final class TraceableEventDispatcherTest extends TestCase
     {
         $this->setUpOTel();
         $this->inner = new EventDispatcher();
-        $this->dispatcher = new TraceableEventDispatcher($this->inner);
-        $this->dispatcher->addSubscriber(new OpenTelemetrySubscriber(excludedPaths: ['/health']));
+        $this->inner->addSubscriber(new OpenTelemetrySubscriber(excludedPaths: ['/health']));
+        $this->configureKernel();
+    }
+
+    private function configureKernel(string $mode = 'full', bool $captureKernelEvents = false, bool $onDemandOnly = false): void
+    {
+        $this->dispatcher = new TraceableEventDispatcher($this->inner, onDemandOnly: $onDemandOnly, mode: $mode, captureKernelEvents: $captureKernelEvents);
         $this->kernel = new HttpKernel($this->dispatcher, new ControllerResolver(), new RequestStack(), new ArgumentResolver());
     }
 
@@ -84,6 +94,150 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertSame('kernel.controller', $this->span('kernel.controller')->getAttributes()->get(TraceableEventDispatcher::EVENT_ATTRIBUTE));
         self::assertSame(ArticleController::class.'::show', $this->span('ArticleController::show')->getAttributes()->get('code.function.name'));
         self::assertNull(Context::storage()->scope(), 'no scope outlives the request');
+    }
+
+    public function testControllerModeTracesTheFinalCallableAndLeavesListenersUnderTheRequest(): void
+    {
+        $this->configureKernel('controller');
+        $tracer = Globals::tracerProvider()->getTracer('test');
+        $this->inner->addListener(KernelEvents::CONTROLLER_ARGUMENTS, static function (ControllerArgumentsEvent $event) use ($tracer): void {
+            $tracer->spanBuilder('resolve')->startSpan()->end();
+            $event->setController([new ArticleController(), 'show']);
+        }, -1024);
+        $this->inner->addListener(KernelEvents::RESPONSE, static fn () => $tracer->spanBuilder('session')->startSpan()->end());
+
+        $response = $this->handle(static fn () => throw new \LogicException('replaced by a listener'));
+
+        self::assertSame('article', $response->getContent());
+        self::assertSame(['resolve', 'SELECT article', 'ArticleController::show', 'session', 'GET'], $this->spanNames());
+        $root = $this->span('GET');
+        $controller = $this->span('ArticleController::show');
+        self::assertSame(SpanKind::KIND_SERVER, $root->getKind());
+        self::assertSame(SpanKind::KIND_INTERNAL, $controller->getKind());
+        self::assertSame(ArticleController::class.'::show', $controller->getAttributes()->get('code.function.name'));
+        self::assertSame($root->getSpanId(), $this->span('resolve')->getParentSpanId());
+        self::assertSame($root->getSpanId(), $controller->getParentSpanId());
+        self::assertSame($root->getSpanId(), $this->span('session')->getParentSpanId());
+        self::assertSame($controller->getSpanId(), $this->span('SELECT article')->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeSkipsEarlyResponsesAndFailedArgumentResolution(): void
+    {
+        $this->configureKernel('controller');
+        $this->inner->addListener(KernelEvents::REQUEST, static function (RequestEvent $event): void {
+            if ('/early' === $event->getRequest()->getPathInfo()) {
+                $event->setResponse(new Response('', 204));
+            }
+        });
+        $this->inner->addListener(KernelEvents::CONTROLLER_ARGUMENTS, static fn () => throw new NotFoundHttpException());
+        $this->inner->addListener(KernelEvents::EXCEPTION, static fn (ExceptionEvent $event) => $event->setResponse(new Response('', 404)));
+
+        self::assertSame(204, $this->handle(new ArticleController(), '/early')->getStatusCode());
+        self::assertSame(404, $this->handle(new ArticleController())->getStatusCode());
+        self::assertSame(['GET', 'GET'], $this->spanNames());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeRestoresTheCallingControllerAfterAForward(): void
+    {
+        $this->configureKernel('controller');
+        $kernel = $this->kernel;
+        $this->handle(static function (Request $request) use ($kernel): Response {
+            $forward = $request->duplicate(null, null, ['_controller' => new ArticleController()]);
+            $response = $kernel->handle($forward, HttpKernelInterface::SUB_REQUEST);
+            Globals::tracerProvider()->getTracer('test')->spanBuilder('after forward')->startSpan()->end();
+
+            return $response;
+        });
+
+        self::assertSame(['SELECT article', 'ArticleController::__invoke', 'GET', 'after forward', 'closure', 'GET'], $this->spanNames());
+        [$query, $inner, $subRequest, $after, $outer, $request] = $this->exporter->getSpans();
+        self::assertSame($request->getSpanId(), $outer->getParentSpanId());
+        self::assertSame($outer->getSpanId(), $subRequest->getParentSpanId());
+        self::assertSame($subRequest->getSpanId(), $inner->getParentSpanId());
+        self::assertSame($inner->getSpanId(), $query->getParentSpanId());
+        self::assertSame($outer->getSpanId(), $after->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeEndsBeforeAStreamResumesTheRequest(): void
+    {
+        $this->configureKernel('controller');
+        $request = Request::create('/stream');
+        $request->attributes->set('_controller', static fn () => new StreamedResponse(static function (): void {
+            Globals::tracerProvider()->getTracer('test')->spanBuilder('stream')->startSpan()->end();
+        }));
+
+        $response = $this->kernel->handle($request);
+        self::assertSame(['closure'], $this->spanNames());
+        self::assertNull(Context::storage()->scope());
+        $response->sendContent();
+        $this->kernel->terminate($request, $response);
+
+        self::assertSame(['closure', 'stream', 'GET'], $this->spanNames());
+        self::assertSame($this->span('GET')->getSpanId(), $this->span('stream')->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeLeavesViewRenderingUnderTheRequest(): void
+    {
+        $this->configureKernel('controller');
+        $this->inner->addListener(KernelEvents::VIEW, static function (ViewEvent $event): void {
+            Globals::tracerProvider()->getTracer('test')->spanBuilder('render')->startSpan()->end();
+            $event->setResponse(new Response());
+        });
+
+        $this->handle(static fn (): array => []);
+
+        self::assertSame(['closure', 'render', 'GET'], $this->spanNames());
+        self::assertSame($this->span('GET')->getSpanId(), $this->span('render')->getParentSpanId());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeLeavesAnUnsampledParentActive(): void
+    {
+        $this->configureKernel('controller');
+        $request = Request::create('/');
+        $request->headers->set('traceparent', '00-0123456789abcdef0123456789abcdef-0123456789abcdef-00');
+        $request->attributes->set('_controller', static function (Request $request): Response {
+            self::assertSame($request->attributes->get('parent'), Span::getCurrent());
+
+            return new Response();
+        });
+        $this->inner->addListener(KernelEvents::REQUEST, static fn (RequestEvent $event) => $event->getRequest()->attributes->set('parent', Span::getCurrent()));
+
+        $this->kernel->terminate($request, $this->kernel->handle($request));
+
+        self::assertSame([], $this->spanNames());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    /** @return iterable<string, array{bool, list<string>}> */
+    public static function diagnosticModes(): iterable
+    {
+        yield 'controller mode' => [false, ['closure', 'GET']];
+        yield 'kernel disabled' => [true, ['GET']];
+    }
+
+    /** @param list<string> $ordinary */
+    #[DataProvider('diagnosticModes')]
+    public function testDiagnosticsEnablesFullTracingForOneRequest(bool $onDemandOnly, array $ordinary): void
+    {
+        $this->configureKernel('controller', captureKernelEvents: true, onDemandOnly: $onDemandOnly);
+        $this->inner->addListener(KernelEvents::REQUEST, static function (RequestEvent $event): void {
+            if ('/capture' === $event->getRequest()->getPathInfo()) {
+                (new Capture(true, false, null, 0))->attach(Span::getCurrent());
+            }
+        }, 240);
+        $controller = static fn (): Response => new Response();
+
+        $this->handle($controller, '/capture');
+        self::assertSame(['kernel.request', 'kernel.controller', 'kernel.controller_arguments', 'closure', 'kernel.response', 'GET'], $this->spanNames());
+        $this->exporter->getStorage()->exchangeArray([]);
+        $this->handle($controller, '/ordinary');
+        self::assertSame($ordinary, $this->spanNames());
+        self::assertNull(Context::storage()->scope());
     }
 
     public function testRequestSpanCoversTheWholeEventFromItsStart(): void
@@ -163,8 +317,17 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertNull(Context::storage()->scope());
     }
 
-    public function testExcludedPathGetsNoSpans(): void
+    /** @return iterable<string, array{string}> */
+    public static function tracingModes(): iterable
     {
+        yield 'full' => ['full'];
+        yield 'controller' => ['controller'];
+    }
+
+    #[DataProvider('tracingModes')]
+    public function testExcludedPathGetsNoSpans(string $mode): void
+    {
+        $this->configureKernel($mode);
         $response = $this->handle([new ArticleController(), 'show'], '/health');
 
         self::assertSame('article', $response->getContent());
@@ -252,8 +415,83 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertLessThanOrEqual($this->span('kernel.exception')->getStartEpochNanos(), $controller->getEndEpochNanos(), 'it ends when the exception left it, not when its status was settled');
     }
 
-    public function testAFailingExceptionListenerSettlesEveryHeldStep(): void
+    #[DataProvider('tracingModes')]
+    public function testAResponseListenerCanRecoverFromAControllerFailure(string $mode): void
     {
+        $this->configureKernel($mode);
+        $this->inner->addListener(KernelEvents::EXCEPTION, static fn (ExceptionEvent $event) => $event->setResponse(new Response('', 500)));
+        $this->inner->addListener(KernelEvents::RESPONSE, static fn (ResponseEvent $event) => $event->setResponse(new Response('', 409)));
+
+        $response = $this->handle(static fn () => throw new \DomainException('out of stock'));
+
+        self::assertSame(409, $response->getStatusCode());
+        self::assertSame(StatusCode::STATUS_UNSET, $this->span('closure')->getStatus()->getCode());
+        self::assertNull($this->span('closure')->getAttributes()->get('error.type'));
+        self::assertSame(StatusCode::STATUS_UNSET, $this->span('GET')->getStatus()->getCode());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public function testControllerModeReleasesFailuresAndRequestsInAWorker(): void
+    {
+        $this->configureKernel('controller');
+        $this->inner->addListener(KernelEvents::EXCEPTION, static fn (ExceptionEvent $event) => $event->setResponse(new Response('', 500)));
+        $request = Request::create('/error');
+        $request->attributes->set('_controller', static fn () => throw new \LogicException('bug'));
+        $weak = \WeakReference::create($request);
+
+        $this->kernel->terminate($request, $this->kernel->handle($request));
+        unset($request);
+
+        self::assertNull($weak->get());
+        self::assertSame(['closure', 'GET'], $this->spanNames());
+        self::assertSame(StatusCode::STATUS_ERROR, $this->span('closure')->getStatus()->getCode());
+        self::assertSame(\LogicException::class, $this->span('closure')->getAttributes()->get('error.type'));
+        self::assertCount(0, $this->span('closure')->getEvents());
+        self::assertCount(1, $this->span('GET')->getEvents());
+        self::assertNull(Context::storage()->scope());
+    }
+
+    public static function abortedControllers(): iterable
+    {
+        yield 'dispatcher destroyed' => [null, StatusCode::STATUS_ERROR];
+        yield 'request finished without a response' => [KernelEvents::FINISH_REQUEST, StatusCode::STATUS_ERROR];
+        yield 'request terminated with a client error' => [KernelEvents::TERMINATE, StatusCode::STATUS_UNSET];
+    }
+
+    #[DataProvider('abortedControllers')]
+    public function testAControllerFailureIsSettledEvenWithoutAResponseEvent(?string $event, string $expected): void
+    {
+        $root = Globals::tracerProvider()->getTracer('test')->spanBuilder('root')->startSpan();
+        $scope = $root->activate();
+        try {
+            $dispatcher = new TraceableEventDispatcher(new EventDispatcher(), mode: 'controller');
+            $request = Request::create('/');
+            $type = HttpKernelInterface::MAIN_REQUEST;
+            $controller = new ControllerEvent($this->kernel, new ArticleController(), $request, $type);
+            $dispatcher->dispatch(new ControllerArgumentsEvent($this->kernel, $controller, [], $request, $type), KernelEvents::CONTROLLER_ARGUMENTS);
+            $dispatcher->dispatch(new ExceptionEvent($this->kernel, $request, $type, new \LogicException()), KernelEvents::EXCEPTION);
+            self::assertSame([], $this->spanNames(), 'the response status is still unknown');
+
+            if (KernelEvents::FINISH_REQUEST === $event) {
+                $dispatcher->dispatch(new FinishRequestEvent($this->kernel, $request, $type), $event);
+            } elseif (KernelEvents::TERMINATE === $event) {
+                $dispatcher->dispatch(new TerminateEvent($this->kernel, $request, new Response('', 409)), $event);
+            } else {
+                unset($dispatcher);
+            }
+
+            self::assertSame($expected, $this->span('ArticleController::__invoke')->getStatus()->getCode());
+            self::assertSame($root, Span::getCurrent());
+        } finally {
+            $scope->detach();
+            $root->end();
+        }
+    }
+
+    #[DataProvider('tracingModes')]
+    public function testAFailingExceptionListenerSettlesEveryHeldStep(string $mode): void
+    {
+        $this->configureKernel($mode);
         $this->inner->addListener(KernelEvents::EXCEPTION, static fn () => throw new \RuntimeException('handler down'));
 
         try {
@@ -263,15 +501,21 @@ final class TraceableEventDispatcherTest extends TestCase
         }
 
         self::assertSame(\LogicException::class, $this->span('closure')->getAttributes()->get('error.type'));
-        self::assertSame(\RuntimeException::class, $this->span('kernel.exception')->getAttributes()->get('error.type'));
-        self::assertCount(1, $this->span('kernel.exception')->getEvents(), 'no other span sees this exception');
+        if ('full' === $mode) {
+            self::assertSame(\RuntimeException::class, $this->span('kernel.exception')->getAttributes()->get('error.type'));
+            self::assertCount(1, $this->span('kernel.exception')->getEvents(), 'no other span sees this exception');
+        } else {
+            self::assertSame(['closure'], $this->spanNames());
+        }
 
         // The kernel skips kernel.finish_request here; a worker resets the subscriber before the next request.
         OpenSpan::closeAll();
     }
 
-    public function testAnIgnoredFragmentErrorLeavesTheRunningControllerAlone(): void
+    #[DataProvider('tracingModes')]
+    public function testAnIgnoredFragmentErrorLeavesTheRunningControllerAlone(string $mode): void
     {
+        $this->configureKernel($mode);
         $stack = new RequestStack();
         $kernel = new HttpKernel($this->dispatcher, new ControllerResolver(), $stack, new ArgumentResolver());
         $renderer = new InlineFragmentRenderer($kernel, $this->dispatcher);
@@ -293,8 +537,10 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertNull(Context::storage()->scope());
     }
 
-    public function testUncaughtControllerExceptionEndsItsSpanOnFinishRequest(): void
+    #[DataProvider('tracingModes')]
+    public function testUncaughtControllerExceptionEndsItsSpanOnFinishRequest(string $mode): void
     {
+        $this->configureKernel($mode);
         try {
             $this->handle(static fn () => throw new \LogicException('bug'), catch: false);
             self::fail('the exception reaches the caller');
@@ -305,8 +551,10 @@ final class TraceableEventDispatcherTest extends TestCase
         self::assertNull(Context::storage()->scope(), 'kernel.finish_request closed the controller scope before the request scope');
     }
 
-    public function testResetEndsAndDetachesTheControllerOfAnAbortedRequest(): void
+    #[DataProvider('tracingModes')]
+    public function testResetEndsAndDetachesTheControllerOfAnAbortedRequest(string $mode): void
     {
+        $this->configureKernel($mode);
         $root = Globals::tracerProvider()->getTracer('test')->spanBuilder('root')->startSpan();
         $rootScope = $root->activate();
 

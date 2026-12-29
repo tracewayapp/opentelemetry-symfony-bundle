@@ -10,8 +10,10 @@ use Doctrine\DBAL\Driver\Statement;
 
 final class TraceableStatementDbal4 extends AbstractStatementMiddleware
 {
+    private ?PreparedQuery $prepared = null;
+
     public function __construct(
-        Statement $statement,
+        private readonly Statement $statement,
         private readonly StatementTracer $tracer,
         private readonly string $sql,
     ) {
@@ -20,10 +22,12 @@ final class TraceableStatementDbal4 extends AbstractStatementMiddleware
 
     public function execute(): Result
     {
-        if (!$this->tracer->shouldTrace()) {
-            return parent::execute();
+        if (null === $parent = $this->tracer->parentContext('execute')) {
+            return $this->statement->execute();
         }
 
-        return $this->tracer->traceStatement($this->sql, fn (): Result => parent::execute());
+        $prepared = \strlen($this->sql) <= SqlSummary::MAX_CACHED_SQL_LENGTH ? ($this->prepared ??= new PreparedQuery()) : null;
+
+        return $this->tracer->traceStatement($this->sql, fn (): Result => $this->statement->execute(), $parent, $prepared);
     }
 }

@@ -81,10 +81,16 @@ final class DiagnosticsTest extends TestCase
     public function testProfileLabelsAndBounds(): void
     {
         $args = ['wall', 100, 1000000000, 20000000, '1234567890abcdef', str_repeat('1', 32)];
-        self::assertSame('', Pprof::encode('', ...$args));
-        self::assertSame('', Pprof::encode(str_repeat('x', 524289), ...$args));
-        $profile = Pprof::encode("request;controller 2\nrequest;template 1\n", ...$args);
-        foreach (['wall', 'span_id', 'trace_id', 'controller', 'template', $args[4], $args[5]] as $expected) {
+        self::assertSame('', Pprof::encode([], ...$args));
+        self::assertSame('', Pprof::encode([[[['function' => str_repeat('x', 524289)]], 1]], ...$args));
+        $large = str_repeat('x', 262144);
+        self::assertSame('', Pprof::encode([[[['file' => $large]], 1], [[['file' => $large.'2']], 1]], ...$args));
+        self::assertStringContainsString('unknown', Pprof::encode([[[null], 1]], ...$args));
+        $frame = [['class' => 'App', 'function' => 'controller'], ['file' => 'request']];
+        $closure = [['file' => 'template', 'closure_line' => 20], ['file' => 'request']];
+        $profile = Pprof::encode([[$frame, 2], [$closure, 1]], ...$args);
+        self::assertSame($profile, Pprof::encode([[$frame, 1], [$frame, 1], [$closure, 1], [[], 10], [$closure, 0]], ...$args));
+        foreach (['wall', 'span_id', 'trace_id', 'App::controller', '{closure:template(20)}', $args[4], $args[5]] as $expected) {
             self::assertStringContainsString($expected, $profile);
         }
     }

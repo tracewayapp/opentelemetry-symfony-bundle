@@ -28,13 +28,22 @@ final class QueryProfile
     ) {
     }
 
-    public function record(SpanInterface $span, string $sql, string $system, ?string $database, int $nanoseconds): ?int
+    public function record(SpanInterface $span, string $sql, string $system, ?string $database, int $nanoseconds, ?PreparedQuery $prepared = null): ?int
     {
-        // Bound work before tokenizing bulk inserts or very long IN clauses.
-        $masked = \strlen($sql) <= 8192 ? trim(SqlSummary::maskLiterals($sql, $system)) : '';
-        $operation = preg_match('/^(SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|CALL)\b/i', $masked, $match) ? strtoupper($match[1]) : 'OTHER';
+        $operation = $prepared?->operation;
+        $fingerprint = $prepared?->fingerprint;
+        if (null === $operation) {
+            // Bound work before tokenizing bulk inserts or very long IN clauses.
+            $masked = \strlen($sql) <= SqlSummary::MAX_CACHED_SQL_LENGTH ? trim($prepared->masked ?? SqlSummary::maskLiterals($sql, $system)) : '';
+            $operation = preg_match('/^(SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|CALL)\b/i', $masked, $match) ? strtoupper($match[1]) : 'OTHER';
+            $fingerprint = '' === $masked ? null : hash('xxh128', $system."\0".$database."\0".(preg_replace('/\s+/', ' ', $masked) ?? $masked));
+            if (null !== $prepared) {
+                $prepared->operation = $operation;
+                $prepared->fingerprint = $fingerprint;
+            }
+        }
         $attributes = ['db.operation.name' => $operation];
-        $pattern = $this->countPattern($masked, $system, $database);
+        $pattern = $this->countPattern($fingerprint);
         if (null === $pattern) {
             $span->setAttribute('traceway.db.query.untracked', ++$this->skipped);
         } else {
@@ -66,13 +75,12 @@ final class QueryProfile
     }
 
     /** @return array{id: int, count: int}|null */
-    private function countPattern(string $masked, string $system, ?string $database): ?array
+    private function countPattern(?string $fingerprint): ?array
     {
-        if ('' === $masked) {
+        if (null === $fingerprint) {
             return null;
         }
 
-        $fingerprint = hash('xxh128', $system."\0".$database."\0".(preg_replace('/\s+/', ' ', $masked) ?? $masked));
         if (!isset($this->patterns[$fingerprint])) {
             if (\count($this->patterns) >= $this->maxPatterns) {
                 return null;

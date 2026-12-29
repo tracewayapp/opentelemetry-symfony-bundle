@@ -95,7 +95,12 @@ if ($exceptionLog !== in_array($mode, ['logs', 'logs/dup'], true) || $exceptionE
     $problems['Unexpected exception signal for '.($mode ?: 'span events')] = true;
 }
 
-foreach (array_diff([...EXPECTED_SPANS, 'messenger.retry_count'], array_keys($names)) as $missing) {
+$controllerOnly = 'controller' === getenv('TRACEWAY_KERNEL_MODE');
+if ($controllerOnly === isset($names['kernel.request'])) {
+    $problems['Unexpected kernel event coverage for the selected mode'] = true;
+}
+
+foreach (array_diff([...EXPECTED_SPANS, 'ShopController::checkout', 'messenger.retry_count'], array_keys($names)) as $missing) {
     $problems["$missing: never reached the checker"] = true;
 }
 foreach (array_diff([...EXPECTED_METRICS, ...array_keys(OWN_METRICS)], array_keys($metrics)) as $missing) {

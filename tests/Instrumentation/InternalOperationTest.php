@@ -126,6 +126,7 @@ final class InternalOperationTest extends TestCase
     {
         $child->method('storeInContext')->willReturnCallback(static fn (ContextInterface $context): ContextInterface => $context->with(ContextKeys::span(), $child));
         $builder = $this->createStub(SpanBuilderInterface::class);
+        $builder->method('setParent')->willReturnSelf();
         $builder->method('setAttributes')->willReturnSelf();
         $builder->method('startSpan')->willReturn($child);
         $tracer = $this->createStub(TracerInterface::class);

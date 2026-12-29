@@ -10,6 +10,7 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
+use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Trace\Sampler\AlwaysOffSampler;
 use OpenTelemetry\SDK\Trace\Sampler\ParentBased;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
@@ -17,6 +18,7 @@ use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter;
 use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpFoundation\HeaderBag;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -29,6 +31,8 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Traceway\OpenTelemetryBundle\EventSubscriber\OpenTelemetrySubscriber;
 use Traceway\OpenTelemetryBundle\Instrumentation\OpenSpan;
+use Traceway\OpenTelemetryBundle\Instrumentation\PolicySampler;
+use Traceway\OpenTelemetryBundle\Instrumentation\SamplingVoterInterface;
 use Traceway\OpenTelemetryBundle\Tests\OTelTestTrait;
 
 final class OpenTelemetrySubscriberTest extends TestCase
@@ -933,16 +937,17 @@ final class OpenTelemetrySubscriberTest extends TestCase
 
     public function testConfiguredHeadersAreCapturedAndCredentialsRedacted(): void
     {
-        $this->subscriber = new OpenTelemetrySubscriber(capturedRequestHeaders: ['X-Tenant', 'Authorization', 'X-Missing'], capturedResponseHeaders: ['X-Cache']);
+        $this->subscriber = new OpenTelemetrySubscriber(capturedRequestHeaders: ['X-Tenant', 'Authorization', 'X-Missing'], capturedResponseHeaders: [1 => 'X-Cache', 3 => 'Set-Cookie']);
         $request = Request::create('/');
         $request->headers->set('X-Tenant', ['a', 'b']);
         $request->headers->set('Authorization', 'Bearer secret');
 
-        $attributes = $this->serve($request, new Response('', 200, ['X-Cache' => 'HIT', 'X-Other' => '1']))->getAttributes()->toArray();
+        $attributes = $this->serve($request, new Response('', 200, ['X-Cache' => 'HIT', 'X-Other' => '1', 'Set-Cookie' => 'session=secret']))->getAttributes()->toArray();
 
         self::assertSame(['a', 'b'], $attributes['http.request.header.x-tenant']);
         self::assertSame(['REDACTED'], $attributes['http.request.header.authorization']);
         self::assertSame(['HIT'], $attributes['http.response.header.x-cache']);
+        self::assertSame(['REDACTED'], $attributes['http.response.header.set-cookie']);
         self::assertArrayNotHasKey('http.request.header.x-missing', $attributes);
         self::assertArrayNotHasKey('http.response.header.x-other', $attributes);
     }
@@ -1074,5 +1079,50 @@ final class OpenTelemetrySubscriberTest extends TestCase
         $response->sendContent();
 
         self::assertTrue($isInTrace, 'spans of the callback follow the decision made for the request');
+    }
+
+    public function testDroppedRequestsKeepSamplerAttributesAndSkipTheDistributedId(): void
+    {
+        $seen = [];
+        $voter = $this->createMock(SamplingVoterInterface::class);
+        $voter->expects(self::once())->method('vote')->willReturnCallback(static function (string $name, int $kind, AttributesInterface $attributes) use (&$seen): bool {
+            $seen = $attributes->toArray();
+
+            return false;
+        });
+        Globals::reset();
+        $provider = new TracerProvider(new SimpleSpanProcessor($this->exporter), new PolicySampler(null, [$voter], 0));
+        Globals::registerInitializer(static fn (Configurator $configurator) => $configurator->withTracerProvider($provider));
+        $subscriber = new OpenTelemetrySubscriber(capturedRequestHeaders: ['X-Tenant', 'Authorization']);
+        $kernel = $this->createStub(HttpKernelInterface::class);
+        $request = Request::create('/items?token=secret');
+        $request->headers = new class(['X-Tenant' => 'tenant', 'Authorization' => 'secret', 'traceway-trace-id' => 'internal']) extends HeaderBag {
+            public int $idReads = 0;
+
+            public function get(string $key, ?string $default = null): ?string
+            {
+                if ('traceway-trace-id' === $key) {
+                    ++$this->idReads;
+                }
+
+                return parent::get($key, $default);
+            }
+        };
+
+        $subscriber->onRequest(new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        self::assertFalse(Span::getCurrent()->isRecording());
+        self::assertTrue(Span::getCurrent()->getContext()->isValid());
+        $response = new Response();
+        $subscriber->onResponse(new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response));
+        $subscriber->onFinishRequestDetachScope(new FinishRequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST));
+        $subscriber->onTerminate(new TerminateEvent($kernel, $request, $response));
+
+        self::assertSame('/items', $seen['url.path']);
+        self::assertSame('token=REDACTED', $seen['url.query']);
+        self::assertSame(['tenant'], $seen['http.request.header.x-tenant']);
+        self::assertSame(['REDACTED'], $seen['http.request.header.authorization']);
+        self::assertSame(0, $request->headers->idReads);
+        self::assertNull(Context::storage()->scope());
+        self::assertCount(0, $this->exporter->getSpans());
     }
 }

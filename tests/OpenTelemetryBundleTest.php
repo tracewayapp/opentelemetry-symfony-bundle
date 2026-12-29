@@ -17,6 +17,29 @@ use Traceway\OpenTelemetryBundle\OpenTelemetryBundle;
 
 final class OpenTelemetryBundleTest extends TestCase
 {
+    /** @var array<string, array{mixed, mixed, string|false}> */
+    private array $environment = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // A boot can write to the process environment as well as both PHP arrays.
+        foreach ([
+            Variables::OTEL_EXPORTER_OTLP_HEADERS,
+            Variables::OTEL_RESOURCE_ATTRIBUTES,
+            Variables::OTEL_PHP_AUTOLOAD_ENABLED,
+            Variables::OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE,
+            Variables::OTEL_SERVICE_NAME,
+            'OTEL_PHP_DEBUG_SCOPES_DISABLED',
+            'SYMFONY_DOTENV_VARS',
+        ] as $name) {
+            $this->environment[$name] = [$_SERVER[$name] ?? null, $_ENV[$name] ?? null, getenv($name)];
+            unset($_SERVER[$name], $_ENV[$name]);
+            putenv($name);
+        }
+    }
+
     public function testInstrumentationScopeSchemaUrlIsThePinnedSemconvRelease(): void
     {
         self::assertSame('https://opentelemetry.io/schemas/1.46.0', OpenTelemetryBundle::SCHEMA_URL);
@@ -26,9 +49,6 @@ final class OpenTelemetryBundleTest extends TestCase
     public function testOnlyTheDotenvRecipePlaceholderFallsBackToTheComposerRoot(): void
     {
         $key = Variables::OTEL_SERVICE_NAME;
-        putenv($key);
-        putenv(Variables::OTEL_RESOURCE_ATTRIBUTES);
-        unset($_SERVER[Variables::OTEL_RESOURCE_ATTRIBUTES], $_ENV[Variables::OTEL_RESOURCE_ATTRIBUTES]);
         $_SERVER[$key] = $_ENV[$key] = '%project_name%';
         $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV';
 
@@ -57,7 +77,6 @@ final class OpenTelemetryBundleTest extends TestCase
     #[RunInSeparateProcess]
     public function testSdkResourceNameTakesPrecedenceOverTheRecipePlaceholder(): void
     {
-        putenv(Variables::OTEL_SERVICE_NAME);
         $_SERVER[Variables::OTEL_SERVICE_NAME] = $_ENV[Variables::OTEL_SERVICE_NAME] = '%project_name%';
         $_SERVER['SYMFONY_DOTENV_VARS'] = 'OTEL_SERVICE_NAME';
         $container = new ContainerBuilder();
@@ -244,21 +263,14 @@ final class OpenTelemetryBundleTest extends TestCase
     {
         $_SERVER[Variables::OTEL_PHP_AUTOLOAD_ENABLED] = 'true';
         $_SERVER['SYMFONY_DOTENV_VARS'] = 'APP_ENV,'.Variables::OTEL_PHP_AUTOLOAD_ENABLED;
-        $loaded = new \ReflectionProperty(OpenTelemetryBundle::class, 'sdkAutoloaded');
-        $loaded->setValue(null, false);
 
-        try {
-            foreach ([1, 2] as $boot) {
-                $bundle = new OpenTelemetryBundle();
-                $bundle->setContainer(new ContainerBuilder());
-                $bundle->boot();
-            }
-
-            self::assertCount(1, (new \ReflectionClass(Globals::class))->getStaticPropertyValue('initializers'), 'once, however often the kernel boots');
-        } finally {
-            unset($_SERVER['SYMFONY_DOTENV_VARS']);
-            $loaded->setValue(null, false);
+        foreach ([1, 2] as $boot) {
+            $bundle = new OpenTelemetryBundle();
+            $bundle->setContainer(new ContainerBuilder());
+            $bundle->boot();
         }
+
+        self::assertCount(1, (new \ReflectionClass(Globals::class))->getStaticPropertyValue('initializers'), 'once, however often the kernel boots');
     }
 
     public function testResourceAttributesAcceptAnyScalar(): void
@@ -285,8 +297,6 @@ final class OpenTelemetryBundleTest extends TestCase
             self::markTestSkipped('zend.assertions is not enabled in this runtime.');
         }
 
-        unset($_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED'], $_ENV['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
-
         $this->bootWithDebug(false);
 
         self::assertSame('true', $_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
@@ -298,8 +308,6 @@ final class OpenTelemetryBundleTest extends TestCase
             self::markTestSkipped('zend.assertions is not enabled in this runtime.');
         }
 
-        unset($_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED'], $_ENV['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
-
         $this->bootWithDebug(true);
 
         self::assertArrayNotHasKey('OTEL_PHP_DEBUG_SCOPES_DISABLED', $_SERVER);
@@ -308,13 +316,21 @@ final class OpenTelemetryBundleTest extends TestCase
     public function testExplicitDebugScopesValueIsNotOverwritten(): void
     {
         $_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED'] = 'false';
-        unset($_ENV['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
 
         $this->bootWithDebug(false);
 
         self::assertSame('false', $_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
+    }
 
-        unset($_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
+    public function testProcessDebugScopesSettingIsRespected(): void
+    {
+        putenv('OTEL_PHP_DEBUG_SCOPES_DISABLED=false');
+
+        $this->bootWithDebug(false);
+
+        self::assertSame('false', getenv('OTEL_PHP_DEBUG_SCOPES_DISABLED'));
+        self::assertArrayNotHasKey('OTEL_PHP_DEBUG_SCOPES_DISABLED', $_SERVER);
+        self::assertArrayNotHasKey('OTEL_PHP_DEBUG_SCOPES_DISABLED', $_ENV);
     }
 
     public function testDebugScopesDisabledWithoutSdkConfig(): void
@@ -322,8 +338,6 @@ final class OpenTelemetryBundleTest extends TestCase
         if ('1' !== \ini_get('zend.assertions')) {
             self::markTestSkipped('zend.assertions is not enabled in this runtime.');
         }
-
-        unset($_SERVER['OTEL_PHP_DEBUG_SCOPES_DISABLED'], $_ENV['OTEL_PHP_DEBUG_SCOPES_DISABLED']);
 
         $container = new ContainerBuilder();
         $container->setParameter('kernel.debug', false);
@@ -617,11 +631,18 @@ final class OpenTelemetryBundleTest extends TestCase
         parent::tearDown();
 
         Globals::reset();
+        // Reset the bundle's once-per-process guard together with the SDK initializers.
+        (new \ReflectionProperty(OpenTelemetryBundle::class, 'sdkAutoloaded'))->setValue(null, false);
 
-        foreach ([Variables::OTEL_EXPORTER_OTLP_HEADERS, Variables::OTEL_RESOURCE_ATTRIBUTES, Variables::OTEL_PHP_AUTOLOAD_ENABLED, Variables::OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE] as $variable) {
-            unset($_SERVER[$variable]);
-            unset($_ENV[$variable]);
-            putenv($variable);
+        foreach ($this->environment as $name => [$server, $env, $process]) {
+            unset($_SERVER[$name], $_ENV[$name]);
+            if (null !== $server) {
+                $_SERVER[$name] = $server;
+            }
+            if (null !== $env) {
+                $_ENV[$name] = $env;
+            }
+            putenv(false === $process ? $name : $name.'='.$process);
         }
     }
 }

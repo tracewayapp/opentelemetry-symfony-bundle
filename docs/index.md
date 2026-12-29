@@ -102,6 +102,7 @@ such header by default.
 
 ## Find Your Next Step
 
+- Try [controller tracing and runtime switches in 4.5](4.5.md).
 - Review [4.4 changes and verification](4.4.md), including the worker
   tests and the checks for deployments upgrading from 4.2.1.
 - [Limit baggage, select AI operations and investigate repeated queries](diagnostics.md).
@@ -137,7 +138,7 @@ such header by default.
 [xray]: aws-xray.md
 [doctor]: doctor.md
 [diagnostics]: 4.3.md#authorized-request-diagnostics
-[profiling]: 4.3.md#request-profiling
+[profiling]: profiling.md
 [deploy]: ../DEPLOYMENT.md
 [perf]: performance.md
 [privacy]: configuration.md#what-leaves-your-application
@@ -146,12 +147,12 @@ such header by default.
 [results]: 4.3.md#verification
 [php86]: php-8.6-test-results.md
 [reliability]: reliability-test-results.md
-[e2e]: ../e2e/README.md
+[e2e]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/e2e/README.md
 [v2]: ../UPGRADE-2.0.md
 [v3]: ../UPGRADE-3.0.md
 [v4]: ../UPGRADE-4.0.md
 [v43]: 4.3.md
-[changes]: ../CHANGELOG.md
+[changes]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CHANGELOG.md
 [issues]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/issues
 [security]: ../SECURITY.md
-[contribute]: ../CONTRIBUTING.md
+[contribute]: https://github.com/tracewayapp/opentelemetry-symfony-bundle/blob/master/CONTRIBUTING.md

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Traceway\OpenTelemetryBundle\Instrumentation;
 
 use OpenTelemetry\API\Trace\SpanInterface;
+use OpenTelemetry\Context\ContextInterface;
 
 /**
  * What the operations below a request, command or message add up to, including those without a span of their own.
@@ -24,9 +25,9 @@ final class MainSpanTotals
     public int $cacheMisses = 0;
 
     /** Null when nothing records what is going on. */
-    public static function current(): ?self
+    public static function current(?ContextInterface $context = null): ?self
     {
-        $main = MainSpan::current();
+        $main = null === $context ? MainSpan::current() : MainSpan::fromContext($context);
         if (null === $main || !$main->isRecording()) {
             return null;
         }

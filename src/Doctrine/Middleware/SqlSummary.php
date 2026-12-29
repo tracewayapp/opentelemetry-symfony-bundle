@@ -13,9 +13,10 @@ use Traceway\OpenTelemetryBundle\Util\Utf8;
  */
 final class SqlSummary
 {
+    public const MAX_CACHED_SQL_LENGTH = 8192;
+
     private const MAX_LENGTH = 255;
     private const MAX_CACHED = 256;
-    private const MAX_CACHED_SQL_LENGTH = 8192;
 
     /** Every quantifier is possessive and every quote may stay open, so matching is linear and nothing after a broken quote is taken for SQL. */
     private const STRING = "'(?:[^']++|'')*+(?:'|\\z)";
@@ -104,12 +105,8 @@ final class SqlSummary
     /** Replaces string and number literals with "?", leaving identifiers and placeholders alone. */
     public static function maskLiterals(string $sql, string $dbSystem): string
     {
-        return preg_replace_callback(self::patterns($dbSystem)[1], static fn (array $match): string => match (true) {
-            '' !== ($match['literal'] ?? '') => '?',
-            // Comments are free text and may hold anything.
-            '' !== ($match['comment'] ?? '') => '',
-            default => $match[0],
-        }, $sql) ?? '';
+        // Comments are free text and may hold anything. Drop them entirely.
+        return preg_replace_callback(self::patterns($dbSystem)[1], static fn (array $match): string => isset($match['comment']) ? '' : '?', $sql) ?? '';
     }
 
     /**
@@ -146,8 +143,9 @@ final class SqlSummary
         if (!\in_array($dbSystem, self::DOUBLE_QUOTES_ARE_NAMES, true)) {
             $literals .= '|'.array_shift($quotedNames);
         }
-        $masking = '/'.$literals.')|(?<comment>'.$comment.')|'.implode('|', [...$quotedNames, $word]).'|:\w++|[$@][a-z_]\w*+|\?\d*+'
-            .('postgresql' === $dbSystem ? '|\$\d++' : '').'/is';
+        // Leave names and placeholders in place without calling PHP for every word of a prepared statement.
+        $masking = '/'.$literals.')|(?<comment>'.$comment.')|(?:'.implode('|', [...$quotedNames, $word]).'|:\w++|[$@][a-z_]\w*+|\?\d*+'
+            .('postgresql' === $dbSystem ? '|\$\d++' : '').')(*SKIP)(*FAIL)/is';
 
         return self::$patterns[$dbSystem] = [$tokens, $masking];
     }

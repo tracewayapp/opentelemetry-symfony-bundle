@@ -65,7 +65,7 @@
         "symfony/monolog-bundle": "Required when logs.export.enabled is true — wires OtelLogHandler into Monolog's handler stack"
     },
     "require-dev": {
-        "api-platform/metadata": "^3.4 || ^4.0",
+        "api-platform/metadata": "^3.4 || ^4.0 || ^5.0",
         "doctrine/dbal": "^4.0",
         "guzzlehttp/guzzle": "^7.4 || ^8.0",
         "monolog/monolog": "^3.0",
